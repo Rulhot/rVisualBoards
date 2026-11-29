@@ -14,15 +14,16 @@ final class HologramPart {
     private static final byte FULL_OPACITY = -1;
 
     private final @NotNull PacketDisplay display;
-    private final double height;
 
     private float scaleX;
     private float scaleY;
     private float scaleZ;
     private @Nullable Color background;
+    private @Nullable Component displayedText;
     private double offsetX;
     private double offsetY;
     private double zoom = 1D;
+    private double zoomCenterY;
     private boolean faded;
     private double bounce;
     private double stretchY = 1D;
@@ -33,7 +34,7 @@ final class HologramPart {
         this.scaleX = scaleX;
         this.scaleY = scaleY;
         this.scaleZ = scaleZ;
-        this.height = height;
+        this.zoomCenterY = height / 2D;
         this.background = background;
     }
 
@@ -41,8 +42,11 @@ final class HologramPart {
         return display.entityId();
     }
 
-    void text(@NotNull Component text) {
+    boolean text(@NotNull Component text) {
+        if (text.equals(displayedText)) return false;
         display.send(List.of(PacketDisplay.text(text)));
+        displayedText = text;
+        return true;
     }
 
     void moveTo(@NotNull Location location) {
@@ -55,12 +59,16 @@ final class HologramPart {
     }
 
     boolean rescale(float scale) {
-        if (scale == scaleX && scale == scaleY && scale == scaleZ) {
+        return resize(scale, scale, scale);
+    }
+
+    boolean resize(float x, float y, float z) {
+        if (x == scaleX && y == scaleY && z == scaleZ) {
             return false;
         }
-        scaleX = scale;
-        scaleY = scale;
-        scaleZ = scale;
+        scaleX = x;
+        scaleY = y;
+        scaleZ = z;
         return true;
     }
 
@@ -83,6 +91,12 @@ final class HologramPart {
         this.zoom = zoom;
     }
 
+    boolean zoomCenterY(double center) {
+        if (center == zoomCenterY) return false;
+        zoomCenterY = center;
+        return true;
+    }
+
     void fade() {
         faded = true;
     }
@@ -97,7 +111,7 @@ final class HologramPart {
 
     void apply(int durationTicks) {
         float factor = (float) zoom;
-        float lift = (float) (-(zoom - 1D) * height * stretchY / 2D + bounce + offsetY);
+        float lift = (float) (-(zoom - 1D) * zoomCenterY * stretchY + bounce + offsetY);
         Color current = background;
         display.send(List.of(
                 PacketDisplay.interpolationDelay(0),

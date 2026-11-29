@@ -1,10 +1,9 @@
 package ru.rulhot.rVisualBoards.command.sub;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import lombok.RequiredArgsConstructor;
+import org.incendo.cloud.Command.Builder;
+import org.incendo.cloud.CommandManager;
 import org.bukkit.command.CommandSender;
 import org.jetbrains.annotations.NotNull;
 import ru.rulhot.rVisualBoards.command.SubCommand;
@@ -25,18 +24,13 @@ public final class RemoveSubCommand implements SubCommand {
     private final @NotNull BoardService boards;
 
     @Override
-    public @NotNull LiteralArgumentBuilder<CommandSourceStack> node() {
-        return Commands.literal(NAME)
-                .executes(context -> SubCommand.usage(config, context, "remove.usage"))
-                .then(SubCommand.board(boards)
-                        .executes(context -> {
-                            askConfirm(context.getSource().getSender(), SubCommand.boardId(context));
-                            return Command.SINGLE_SUCCESS;
-                        })
-                        .then(Commands.literal(CONFIRM).executes(context -> {
-                            remove(context.getSource().getSender(), SubCommand.boardId(context));
-                            return Command.SINGLE_SUCCESS;
-                        })));
+    public void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Builder<CommandSourceStack> root) {
+        var command = root.literal(NAME);
+        var board = SubCommand.board(command, boards);
+        manager.command(command.handler(context -> config.send(SubCommand.sender(context), "remove.usage")));
+        manager.command(board.handler(context -> askConfirm(SubCommand.sender(context), SubCommand.boardId(context))));
+        manager.command(board.literal(CONFIRM)
+                .handler(context -> remove(SubCommand.sender(context), SubCommand.boardId(context))));
     }
 
     private void askConfirm(@NotNull CommandSender sender, @NotNull String id) {

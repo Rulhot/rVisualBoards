@@ -1,19 +1,15 @@
 package ru.rulhot.rVisualBoards.command.sub;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.DoubleArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.builder.RequiredArgumentBuilder;
-import com.mojang.brigadier.context.CommandContext;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import lombok.RequiredArgsConstructor;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.incendo.cloud.Command.Builder;
+import org.incendo.cloud.CommandManager;
+import org.incendo.cloud.context.CommandContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.command.SubCommand;
@@ -32,6 +28,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
+
+import static org.incendo.cloud.parser.standard.DoubleParser.doubleParser;
+import static org.incendo.cloud.parser.standard.StringParser.stringParser;
 
 @RequiredArgsConstructor
 public final class EditSubCommand implements SubCommand {
@@ -52,73 +51,60 @@ public final class EditSubCommand implements SubCommand {
     private final @NotNull SchedulerUtil scheduler;
 
     @Override
-    public @NotNull LiteralArgumentBuilder<CommandSourceStack> node() {
-        RequiredArgumentBuilder<CommandSourceStack, String> board = SubCommand.board(boards)
-                .executes(context -> done(() -> info(sender(context), SubCommand.boardId(context))))
-                .then(rotate())
-                .then(face())
-                .then(scale())
-                .then(move())
-                .then(Commands.literal("tp").executes(context -> done(() -> teleport(context))))
-                .then(defaultTop())
-                .then(Commands.literal("hide").executes(context -> done(() -> edit(context, "edit.hidden",
-                        current -> current.withHidden(true)))))
-                .then(Commands.literal("show").executes(context -> done(() -> edit(context, "edit.shown",
-                        current -> current.withHidden(false)))))
-                .then(Commands.literal(TYPE).executes(this::help).then(SubCommand.type(tops)
-                        .executes(context -> done(() -> setType(context)))));
-        return Commands.literal(NAME).executes(context -> SubCommand.usage(config, context, "edit.usage"))
-                .then(board);
-    }
+    public void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Builder<CommandSourceStack> root) {
+        var command = root.literal(NAME);
+        var board = SubCommand.board(command, boards);
+        manager.command(command.handler(context -> config.send(SubCommand.sender(context), "edit.usage")));
+        manager.command(board.handler(context -> info(SubCommand.sender(context), SubCommand.boardId(context))));
+        manager.command(board.literal("tp").handler(this::teleport));
+        manager.command(board.literal("face").handler(this::face));
+        manager.command(board.literal("hide").handler(context -> edit(context, "edit.hidden",
+                current -> current.withHidden(true))));
+        manager.command(board.literal("show").handler(context -> edit(context, "edit.shown",
+                current -> current.withHidden(false))));
 
-    private int help(@NotNull CommandContext<CommandSourceStack> context) {
-        config.send(sender(context), "edit.help", Map.of("id", SubCommand.boardId(context)));
-        return Command.SINGLE_SUCCESS;
-    }
+        var rotate = board.literal("rotate");
+        manager.command(rotate.handler(this::help));
+        manager.command(rotate.required(DEGREES, doubleParser(0D, FULL_TURN))
+                .handler(context -> edit(context, "edit.rotated", current -> current.rotatedTo(context.get(DEGREES)))));
 
-    private @NotNull LiteralArgumentBuilder<CommandSourceStack> rotate() {
-        return Commands.literal("rotate").executes(this::help)
-                .then(Commands.argument(DEGREES, DoubleArgumentType.doubleArg(0D, FULL_TURN))
-                        .executes(context -> done(() -> edit(context, "edit.rotated",
-                                current -> current.rotatedTo(DoubleArgumentType.getDouble(context, DEGREES))))));
-    }
+        var scale = board.literal("scale");
+        manager.command(scale.handler(this::help));
+        manager.command(scale.required(FACTOR, doubleParser(PlacedBoard.MIN_SCALE, PlacedBoard.MAX_SCALE))
+                .handler(context -> edit(context, "edit.scaled", current -> current.withScale(context.get(FACTOR)))));
 
-    private @NotNull LiteralArgumentBuilder<CommandSourceStack> face() {
-        return Commands.literal("face").executes(context -> done(() -> {
-            Player player = SubCommand.player(config, sender(context));
-            if (player == null) {
-                return;
-            }
-            float viewerYaw = player.getLocation().getYaw();
-            boolean snapToGrid = boards.snapToGrid();
-            edit(context, "edit.rotated", current -> current.facing(viewerYaw, snapToGrid));
-        }));
-    }
-
-    private @NotNull LiteralArgumentBuilder<CommandSourceStack> scale() {
-        return Commands.literal("scale").executes(this::help)
-                .then(Commands.argument(FACTOR, DoubleArgumentType.doubleArg(PlacedBoard.MIN_SCALE, PlacedBoard.MAX_SCALE))
-                        .executes(context -> done(() -> edit(context, "edit.scaled",
-                                current -> current.withScale(DoubleArgumentType.getDouble(context, FACTOR))))));
-    }
-
-    private @NotNull LiteralArgumentBuilder<CommandSourceStack> move() {
-        LiteralArgumentBuilder<CommandSourceStack> move = Commands.literal("move").executes(this::help);
+        var move = board.literal("move");
+        manager.command(move.handler(this::help));
         for (Direction direction : Direction.values()) {
-            move.then(Commands.literal(direction.key()).executes(this::help)
-                    .then(Commands.argument(BLOCKS, DoubleArgumentType.doubleArg(MIN_SHIFT, MAX_SHIFT))
-                            .executes(context -> done(() -> edit(context, "edit.moved",
-                                    current -> current.shifted(direction,
-                                            DoubleArgumentType.getDouble(context, BLOCKS)))))));
+            var shift = move.literal(direction.key());
+            manager.command(shift.handler(this::help));
+            manager.command(shift.required(BLOCKS, doubleParser(MIN_SHIFT, MAX_SHIFT))
+                    .handler(context -> edit(context, "edit.moved",
+                            current -> current.shifted(direction, context.get(BLOCKS)))));
         }
-        return move;
+
+        var defaultTop = board.literal("default-top");
+        manager.command(defaultTop.handler(this::help));
+        manager.command(defaultTop.required(TOP, stringParser(), SubCommand.suggest(this::suggestBoardTops))
+                .handler(this::setDefaultTop));
+
+        var type = board.literal(TYPE);
+        manager.command(type.handler(this::help));
+        manager.command(SubCommand.type(type, tops).handler(this::setType));
     }
 
-    private @NotNull LiteralArgumentBuilder<CommandSourceStack> defaultTop() {
-        return Commands.literal("default-top").executes(this::help)
-                .then(Commands.argument(TOP, StringArgumentType.word())
-                        .suggests(SubCommand.suggest(this::suggestBoardTops))
-                        .executes(context -> done(() -> setDefaultTop(context))));
+    private void help(@NotNull CommandContext<CommandSourceStack> context) {
+        config.send(SubCommand.sender(context), "edit.help", Map.of("id", SubCommand.boardId(context)));
+    }
+
+    private void face(@NotNull CommandContext<CommandSourceStack> context) {
+        Player player = SubCommand.player(config, SubCommand.sender(context));
+        if (player == null) {
+            return;
+        }
+        float viewerYaw = player.getLocation().getYaw();
+        boolean snapToGrid = boards.snapToGrid();
+        edit(context, "edit.rotated", current -> current.facing(viewerYaw, snapToGrid));
     }
 
     private void info(@NotNull CommandSender sender, @NotNull String id) {
@@ -138,7 +124,7 @@ public final class EditSubCommand implements SubCommand {
     }
 
     private void teleport(@NotNull CommandContext<CommandSourceStack> context) {
-        CommandSender sender = sender(context);
+        CommandSender sender = SubCommand.sender(context);
         Player player = SubCommand.player(config, sender);
         PlacedBoard board = player == null ? null : board(sender, SubCommand.boardId(context));
         if (player == null || board == null) {
@@ -166,9 +152,9 @@ public final class EditSubCommand implements SubCommand {
     }
 
     private void setDefaultTop(@NotNull CommandContext<CommandSourceStack> context) {
-        CommandSender sender = sender(context);
+        CommandSender sender = SubCommand.sender(context);
         String id = SubCommand.boardId(context);
-        String topId = PlacedBoard.normalizeId(StringArgumentType.getString(context, TOP));
+        String topId = PlacedBoard.normalizeId(context.get(TOP));
         PlacedBoard board = board(sender, id);
         if (board == null) {
             return;
@@ -202,7 +188,7 @@ public final class EditSubCommand implements SubCommand {
     private void editThen(@NotNull CommandContext<CommandSourceStack> context,
                           @NotNull UnaryOperator<PlacedBoard> change,
                           @NotNull BiConsumer<CommandSender, PlacedBoard> reply) {
-        CommandSender sender = sender(context);
+        CommandSender sender = SubCommand.sender(context);
         if (!SubCommand.isReady(config, sender)) {
             return;
         }
@@ -233,14 +219,5 @@ public final class EditSubCommand implements SubCommand {
 
     private void notFound(@NotNull CommandSender sender, @NotNull String id) {
         config.send(sender, "board-not-found", Map.of("id", id));
-    }
-
-    private static @NotNull CommandSender sender(@NotNull CommandContext<CommandSourceStack> context) {
-        return context.getSource().getSender();
-    }
-
-    private static int done(@NotNull Runnable action) {
-        action.run();
-        return Command.SINGLE_SUCCESS;
     }
 }

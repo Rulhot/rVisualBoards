@@ -4,6 +4,12 @@ main: ru.rulhot.rVisualBoards.RVisualBoards
 api-version: '1.21.4'
 load: POSTWORLD
 folia-supported: true
-depend: [PlaceholderAPI, packetevents]
-softdepend: [ajLeaderboards]
+paper-plugin-loader: ru.rulhot.rVisualBoards.PluginLibraries
 authors: [ Rulhot ]
+
+depend: [PlaceholderAPI, packetevents]
+softdepend: [ajLeaderboards, LiteBans, LibertyBans, AdvancedBan, MiniPlaceholders, ItemsAdder, Nexo]
+
+libraries:
+  - org.incendo:cloud-paper:2.0.1
+  - com.fasterxml.jackson.core:jackson-databind:2.22.4

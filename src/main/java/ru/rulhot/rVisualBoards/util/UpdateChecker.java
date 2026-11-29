@@ -1,8 +1,9 @@
 package ru.rulhot.rVisualBoards.util;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import lombok.RequiredArgsConstructor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -26,6 +27,9 @@ public final class UpdateChecker {
     private static final @NotNull String DOWNLOAD_PAGE = "https://github.com/Rulhot/rVisualBoards/releases/latest";
     private static final @NotNull String USER_AGENT = "rVisualBoards/";
     private static final @NotNull String TAG = "tag_name";
+    private static final @NotNull JsonMapper JSON = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private static final @NotNull Duration TIMEOUT = Duration.ofSeconds(10L);
     private static final int HTTP_OK = 200;
     private static final int MAX_BODY_BYTES = 1024 * 1024;
@@ -83,11 +87,11 @@ public final class UpdateChecker {
                 + DOWNLOAD_PAGE);
     }
 
-    private static @Nullable String parseTag(@NotNull String body) {
+    static @Nullable String parseTag(@NotNull String body) {
         try {
-            JsonElement tag = JsonParser.parseString(body).getAsJsonObject().get(TAG);
-            return tag == null || tag.isJsonNull() ? null : tag.getAsString();
-        } catch (JsonParseException | IllegalStateException | UnsupportedOperationException exception) {
+            JsonNode tag = JSON.readTree(body).path(TAG);
+            return tag.textValue();
+        } catch (JsonProcessingException exception) {
             return null;
         }
     }

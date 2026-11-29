@@ -1,13 +1,11 @@
 package ru.rulhot.rVisualBoards.command;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import lombok.RequiredArgsConstructor;
+import org.incendo.cloud.CommandManager;
 import org.jetbrains.annotations.NotNull;
 import ru.rulhot.rVisualBoards.manager.ConfigManager;
+import ru.rulhot.rVisualBoards.model.Settings;
 
 import java.util.List;
 
@@ -19,16 +17,12 @@ public final class BoardCommand {
     private final @NotNull ConfigManager config;
     private final @NotNull List<SubCommand> subCommands;
 
-    public @NotNull LiteralCommandNode<CommandSourceStack> build(@NotNull String label) {
-        LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal(label)
-                .requires(source -> source.getSender().hasPermission(ADMIN_PERMISSION))
-                .executes(context -> {
-                    config.send(context.getSource().getSender(), "help");
-                    return Command.SINGLE_SUCCESS;
-                });
+    public void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Settings.Command settings) {
+        var root = manager.commandBuilder(settings.name(), settings.aliases().toArray(String[]::new))
+                .permission(ADMIN_PERMISSION);
+        manager.command(root.handler(context -> config.send(SubCommand.sender(context), "help")));
         for (SubCommand subCommand : subCommands) {
-            root.then(subCommand.node());
+            subCommand.register(manager, root);
         }
-        return root.build();
     }
 }

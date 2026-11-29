@@ -283,16 +283,32 @@ final class HologramView {
     static final class Cell {
 
         private final @NotNull HologramPart part;
+        private final @Nullable TexturePanel background;
+        private final @NotNull List<HologramPart> parts;
         private @Nullable Component shown;
         private double x = Double.NaN;
         private double y = Double.NaN;
 
-        Cell(@NotNull HologramPart part) {
+        Cell(@NotNull HologramPart part, @Nullable TexturePanel background) {
             this.part = part;
+            this.background = background;
+            this.parts = background == null ? List.of(part) : List.of(background.part(), part);
         }
 
         @NotNull HologramPart part() {
             return part;
+        }
+
+        @NotNull List<HologramPart> parts() {
+            return parts;
+        }
+
+        void rank(int rank) {
+            if (background != null) background.show(rank);
+        }
+
+        boolean textured() {
+            return background != null;
         }
 
         boolean show(@NotNull Component text) {

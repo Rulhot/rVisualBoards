@@ -207,6 +207,10 @@ public final class BoardHologram {
         }
         context.scheduler().runAt(origin, () -> {
             if (stopped || views.get(view.viewerId()) != view || view.isAnimating() || !view.topId().equals(top.id())) return;
+            if (!context.settings().scroll().smoothAnimation()) {
+                renderer.scroll(view, top, delta);
+                return;
+            }
             view.wheelTarget = renderer.wheelTarget(view, top, delta);
             if (!view.wheelMoving) wheelStep(view, top);
         });
@@ -221,7 +225,8 @@ public final class BoardHologram {
             HologramView view = views.get(viewerId);
             Player player = Bukkit.getPlayer(viewerId);
             TopDefinition top = view == null ? null : topsById.get(view.topId());
-            if (stopped || view == null || player == null || top == null || view.isAnimating()) {
+            if (stopped || view == null || player == null || top == null || view.isAnimating()
+                    || !Bukkit.isOwnedByCurrentRegion(player)) {
                 return;
             }
             renderer.renderStanding(view, top, player.getName());
@@ -319,8 +324,10 @@ public final class BoardHologram {
     private static void shiftRows(HologramView view, double offset, int ticks) {
         for (var row : view.rows()) {
             for (Cell cell : row) {
-                cell.part().shiftY(offset);
-                cell.part().apply(ticks);
+                for (HologramPart part : cell.parts()) {
+                    part.shiftY(offset);
+                    part.apply(ticks);
+                }
             }
         }
     }
@@ -450,7 +457,8 @@ public final class BoardHologram {
                 case APPEAR -> settings.animation().enabled() && settings.animation().appear();
                 case SWITCH -> settings.animation().enabled();
                 case WAVE -> settings.effects().wave();
-                case HOVER -> settings.hover().rows() && !settings.hover().columns().isEmpty();
+                case HOVER -> settings.hover().rows()
+                        && context.layout().columns().ordered().stream().anyMatch(c -> settings.hover().columns().contains(c.id()));
                 case REFRESH -> true;
             };
             if (enabled) {
@@ -463,7 +471,7 @@ public final class BoardHologram {
                         wave(view);
                     }
                     case HOVER -> {
-                        int column = settings.hover().cellOnly() ? Settings.Hover.COLUMN_NAMES.indexOf(settings.hover().columns().getLast()) : -1;
+                        int column = settings.hover().cellOnly() ? lastHoverColumn(settings.hover()) : -1;
                         var parts = hoverParts(view, 1, column);
                         int duration = settings.hover().durationTicks();
                         zoom(parts, settings.hover().rowScale(), duration);
@@ -487,7 +495,7 @@ public final class BoardHologram {
         int duration = effects.waveDurationTicks();
         List<List<Cell>> rows = view.rows();
         for (int index = 0; index < rows.size(); index++) {
-            List<HologramPart> parts = rows.get(index).stream().map(Cell::part).toList();
+            List<HologramPart> parts = rows.get(index).stream().flatMap(cell -> cell.parts().stream()).toList();
             long delay = FIRST_TICK_DELAY + (long) index * effects.waveStaggerTicks();
             context.scheduler().runAtLater(origin, () -> {
                 if (view.isCurrent(generation) && !view.isAnimating()) {
@@ -583,7 +591,7 @@ public final class BoardHologram {
             if (hover.cellOnly() && row != BoardGeometry.NO_ROW) {
                 var columns = context.layout().columns().ordered();
                 for (int i = 0; i < columns.size(); i++) {
-                    if (hover.columns().contains(Settings.Hover.COLUMN_NAMES.get(i))
+                    if (hover.columns().contains(columns.get(i).id())
                             && point.x() >= columns.get(i).from() && point.x() <= columns.get(i).to()) {
                         column = i;
                         break;
@@ -609,7 +617,7 @@ public final class BoardHologram {
     private void hoverFeedback(@NotNull HologramView view, @NotNull FormatKey hintKey, @Nullable Entry entry) {
         Player player = Bukkit.getPlayer(view.viewerId());
         TopDefinition top = topsById.get(view.topId());
-        if (player == null || top == null) {
+        if (player == null || top == null || !Bukkit.isOwnedByCurrentRegion(player)) {
             return;
         }
         Sound sound = context.settings().sounds().hover();
@@ -620,7 +628,7 @@ public final class BoardHologram {
         if (!hint.isBlank()) {
             player.sendActionBar(MessageUtil.parseText(hint, entry == null
                     ? Map.of()
-                    : Map.of("name", entry.name(), "place", entry.place())));
+                    : Map.of("name", entry.name(), "place", entry.place()), player));
         }
     }
 
@@ -657,13 +665,26 @@ public final class BoardHologram {
         if (row == BoardGeometry.NO_ROW) return List.of();
         var cells = view.rows().get(row - 1);
         if (column >= 0) return List.of(cells.get(column).part());
-        return context.settings().hover().columns().stream().map(Settings.Hover.COLUMN_NAMES::indexOf)
-                .map(i -> cells.get(i).part()).toList();
+        var columns = context.layout().columns().ordered();
+        return java.util.stream.IntStream.range(0, columns.size())
+                .filter(i -> context.settings().hover().columns().contains(columns.get(i).id()))
+                .mapToObj(i -> cells.get(i).part()).toList();
+    }
+
+    private int lastHoverColumn(Settings.Hover hover) {
+        var columns = context.layout().columns().ordered();
+        for (String id : hover.columns().reversed()) {
+            for (int index = 0; index < columns.size(); index++) {
+                if (columns.get(index).id().equals(id)) return index;
+            }
+        }
+        return -1;
     }
 
     private static @NotNull List<HologramPart> rowParts(@NotNull HologramView view, int slot) {
         List<List<Cell>> rows = view.rows();
-        return slot < 1 || slot > rows.size() ? List.of() : rows.get(slot - 1).stream().map(Cell::part).toList();
+        return slot < 1 || slot > rows.size() ? List.of()
+                : rows.get(slot - 1).stream().flatMap(cell -> cell.parts().stream()).toList();
     }
 
     private static void zoom(@NotNull List<HologramPart> parts, double zoom, int durationTicks) {

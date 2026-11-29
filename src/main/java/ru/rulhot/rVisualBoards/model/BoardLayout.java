@@ -1,10 +1,13 @@
 package ru.rulhot.rVisualBoards.model;
 
+import net.kyori.adventure.key.Key;
 import org.bukkit.Color;
 import org.bukkit.entity.TextDisplay;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
 
 public record BoardLayout(
         boolean paged,
@@ -16,7 +19,8 @@ public record BoardLayout(
         @NotNull Spacing spacing,
         @NotNull Scrollbar scrollbar,
         @NotNull Footer footer,
-        @NotNull Clicks clicks
+        @NotNull Clicks clicks,
+        @NotNull Textures textures
 ) {
 
     public static final @NotNull Color TRANSPARENT = Color.fromARGB(0, 0, 0, 0);
@@ -28,6 +32,25 @@ public record BoardLayout(
     public static final double MIN_THICKNESS = 0.005D;
     public static final double MIN_SPACING = 0D;
     public static final double MAX_SPACING = 2D;
+
+    public record Textures(@NotNull Key font, @NotNull Map<String, Integer> glyphs) {
+
+        public static final Textures NONE = new Textures(Key.key("minecraft", "default"), Map.of());
+        public static final List<String> PANELS = List.of("board", "title", "header", "personal-row", "footer");
+        public static final List<String> RANKS = List.of("normal", "first", "second", "third");
+
+        public Textures {
+            glyphs = Map.copyOf(glyphs);
+        }
+
+        public int get(String panel) {
+            return glyphs.getOrDefault(panel, 0);
+        }
+
+        public int cell(String column, int rank) {
+            return get("cells." + column + "." + RANKS.get(rank));
+        }
+    }
 
     public record Table(
             double width,
@@ -113,7 +136,7 @@ public record BoardLayout(
         public static final double DEFAULT_TEXT_SCALE = 0.8D;
     }
 
-    public record Columns(@NotNull Column place, @NotNull Column name, @NotNull Column value) {
+    public record Columns(@NotNull List<Column> ordered) {
 
         public static final @NotNull String PLACE = "columns.place";
         public static final @NotNull String NAME = "columns.name";
@@ -126,12 +149,25 @@ public record BoardLayout(
         public static final @NotNull Column DEFAULT_NAME = new Column(-2.15D, 0.6D, TextDisplay.TextAlignment.CENTER);
         public static final @NotNull Column DEFAULT_VALUE = new Column(0.65D, 2.75D, TextDisplay.TextAlignment.RIGHT);
 
-        public @NotNull List<Column> ordered() {
-            return List.of(place, name, value);
+        public Columns {
+            ordered = List.copyOf(ordered);
+        }
+
+        public Columns(@NotNull Column place, @NotNull Column name, @NotNull Column value) {
+            this(List.of(place.withId("place"), name.withId("name"), value.withId("value")));
         }
     }
 
-    public record Column(double from, double to, @NotNull TextDisplay.TextAlignment align) {
+    public record Column(double from, double to, @NotNull TextDisplay.TextAlignment align,
+                         @NotNull String id, @Nullable ColumnContent content) {
+
+        public Column(double from, double to, @NotNull TextDisplay.TextAlignment align) {
+            this(from, to, align, "", null);
+        }
+
+        private Column withId(String id) {
+            return new Column(from, to, align, id, content);
+        }
 
         public double center() {
             return (from + to) / 2D;
@@ -140,6 +176,10 @@ public record BoardLayout(
         public double width() {
             return to - from;
         }
+    }
+
+    public record ColumnContent(@NotNull String header, @NotNull String text, @NotNull String empty,
+                                @NotNull String personal, boolean highlightOwn) {
     }
 
     public record Colors(

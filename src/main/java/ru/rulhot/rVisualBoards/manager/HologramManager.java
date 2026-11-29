@@ -10,7 +10,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.hologram.BoardHologram;
 import ru.rulhot.rVisualBoards.hologram.ButtonAction;
-import ru.rulhot.rVisualBoards.hologram.FontMetrics;
 import ru.rulhot.rVisualBoards.hologram.HitboxRegistry;
 import ru.rulhot.rVisualBoards.hologram.HologramContext;
 import ru.rulhot.rVisualBoards.hologram.HologramKeys;
@@ -279,7 +278,7 @@ public final class HologramManager {
             return;
         }
         HologramContext context = new HologramContext(plugin, scheduler, keys, selections, leaderboards, current,
-                type.layout(), new FontMetrics(current.advanced().charWidths()), hitboxes);
+                type.layout(), config.fontMetrics(), hitboxes);
         BoardHologram hologram = new BoardHologram(context, board, world, type.tops());
         BoardHologram previous = holograms.put(board.id(), hologram);
         if (previous != null) {

@@ -1,11 +1,11 @@
 package ru.rulhot.rVisualBoards.command.sub;
 
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.context.CommandContext;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import lombok.RequiredArgsConstructor;
 import org.bukkit.entity.Player;
+import org.incendo.cloud.Command.Builder;
+import org.incendo.cloud.CommandManager;
+import org.incendo.cloud.context.CommandContext;
 import org.jetbrains.annotations.NotNull;
 import ru.rulhot.rVisualBoards.command.SubCommand;
 import ru.rulhot.rVisualBoards.hologram.BoardHologram.Preview;
@@ -24,20 +24,24 @@ public final class PreviewSubCommand implements SubCommand {
     private final SchedulerUtil scheduler;
 
     @Override
-    public @NotNull LiteralArgumentBuilder<CommandSourceStack> node() {
-        var board = SubCommand.board(boards).executes(ctx -> preview(ctx, Preview.REFRESH));
+    public void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Builder<CommandSourceStack> root) {
+        var command = root.literal("preview");
+        var board = SubCommand.board(command, boards);
+        manager.command(command.handler(context -> config.send(SubCommand.sender(context), "preview.usage")));
+        manager.command(board.handler(context -> preview(context, Preview.REFRESH)));
         for (Preview mode : Preview.values()) {
-            board.then(Commands.literal(mode.name().toLowerCase(Locale.ROOT)).executes(ctx -> preview(ctx, mode)));
+            manager.command(board.literal(mode.name().toLowerCase(Locale.ROOT))
+                    .handler(context -> preview(context, mode)));
         }
-        return Commands.literal("preview").executes(ctx -> SubCommand.usage(config, ctx, "preview.usage")).then(board);
     }
 
-    private int preview(CommandContext<CommandSourceStack> ctx, Preview mode) {
-        Player player = SubCommand.player(config, ctx.getSource().getSender());
-        if (player == null || !SubCommand.isReady(config, player)) return 0;
-        holograms.preview(SubCommand.boardId(ctx), player.getUniqueId(), mode, shown -> {
+    private void preview(CommandContext<CommandSourceStack> context, Preview mode) {
+        Player player = SubCommand.player(config, SubCommand.sender(context));
+        if (player == null || !SubCommand.isReady(config, player)) {
+            return;
+        }
+        holograms.preview(SubCommand.boardId(context), player.getUniqueId(), mode, shown -> {
             if (!shown) scheduler.runFor(player, () -> config.send(player, "preview.unavailable"));
         });
-        return 1;
     }
 }

@@ -146,7 +146,7 @@ public record Settings(
 
         public Hover {
             buttonTypes = buttonTypes.stream().map(s -> s.toLowerCase(Locale.ROOT)).filter(BUTTON_TYPES::contains).distinct().toList();
-            columns = columns.stream().map(s -> s.toLowerCase(Locale.ROOT)).filter(COLUMN_NAMES::contains).distinct().toList();
+            columns = columns.stream().map(s -> s.toLowerCase(Locale.ROOT)).filter(PlacedBoard::isValidId).distinct().toList();
             scale = bounded(SCALE, scale, MIN_ZOOM, MAX_ZOOM, DEFAULT_SCALE);
             rowScale = bounded(ROW_SCALE, rowScale, MIN_ZOOM, MAX_ZOOM, DEFAULT_ROW_SCALE);
             distance = bounded(DISTANCE, distance, MIN_REACH, MAX_REACH, DEFAULT_DISTANCE);
@@ -158,15 +158,17 @@ public record Settings(
         }
     }
 
-    public record Scroll(boolean enabled, int maxPlaces, int step, double distance, double resetDistance) {
+    public record Scroll(boolean enabled, boolean smoothAnimation, int maxPlaces, int step, double distance, double resetDistance) {
 
         public static final @NotNull String ENABLED = "scroll.enabled";
+        public static final @NotNull String SMOOTH_ANIMATION = "scroll.smooth-animation";
         public static final @NotNull String MAX_PLACES = "scroll.max-places";
         public static final @NotNull String STEP = "scroll.step";
         public static final @NotNull String DISTANCE = "scroll.distance";
         public static final @NotNull String RESET_DISTANCE = "scroll.reset-distance";
 
         public static final boolean DEFAULT_ENABLED = true;
+        public static final boolean DEFAULT_SMOOTH_ANIMATION = true;
         public static final int DEFAULT_MAX_PLACES = 100;
         public static final int DEFAULT_STEP = 1;
         public static final double DEFAULT_DISTANCE = 8D;
@@ -189,8 +191,15 @@ public record Settings(
         }
     }
 
-    public record Nicknames(@NotNull String ownFormat) {
+    public record Nicknames(@NotNull String ownFormat, boolean punishmentsEnabled, @NotNull String bannedFormat) {
         public static final String DEFAULT_OWN_FORMAT = "<gold><bold>{name}";
+        public static final String DEFAULT_BANNED_FORMAT = "<red><strikethrough>{name}";
+
+        public @NotNull String format(@NotNull PunishmentStatus status, boolean own) {
+            String normal = own ? ownFormat : "{name}";
+            return punishmentsEnabled && status == PunishmentStatus.BANNED && !bannedFormat.isBlank()
+                    ? bannedFormat : normal;
+        }
     }
 
     public record Animation(
@@ -318,6 +327,7 @@ public record Settings(
             @NotNull String name,
             @NotNull String prefix,
             @NotNull String value,
+            @NotNull String uuid,
             @NotNull String position,
             @NotNull String personalValue,
             @NotNull String emptyName
@@ -326,6 +336,7 @@ public record Settings(
         public static final @NotNull String NAME = "placeholders.name";
         public static final @NotNull String PREFIX = "placeholders.prefix";
         public static final @NotNull String VALUE = "placeholders.value";
+        public static final @NotNull String UUID = "placeholders.uuid";
         public static final @NotNull String POSITION = "placeholders.position";
         public static final @NotNull String PERSONAL_VALUE = "placeholders.personal-value";
         public static final @NotNull String EMPTY_NAME = "placeholders.empty-name";
@@ -333,6 +344,7 @@ public record Settings(
         public static final @NotNull String DEFAULT_NAME = "%ajlb_lb_{board}_{place}_{type}_name%";
         public static final @NotNull String DEFAULT_PREFIX = "%ajlb_lb_{board}_{place}_{type}_prefix%";
         public static final @NotNull String DEFAULT_VALUE = "%ajlb_lb_{board}_{place}_{type}_value%";
+        public static final @NotNull String DEFAULT_UUID = "%ajlb_lb_{board}_{place}_{type}_uuid%";
         public static final @NotNull String DEFAULT_POSITION = "%ajlb_position_{board}_{type}%";
         public static final @NotNull String DEFAULT_PERSONAL_VALUE = "%ajlb_value_{board}_{type}%";
         public static final @NotNull String DEFAULT_EMPTY_NAME = "---";
@@ -340,23 +352,29 @@ public record Settings(
         public static final @NotNull String KEY_NAME = "name";
         public static final @NotNull String KEY_PREFIX = "prefix";
         public static final @NotNull String KEY_VALUE = "value";
+        public static final @NotNull String KEY_UUID = "uuid";
         public static final @NotNull String KEY_POSITION = "position";
         public static final @NotNull String KEY_PERSONAL_VALUE = "personal-value";
         public static final @NotNull String KEY_EMPTY_NAME = "empty-name";
         public static final @NotNull List<String> KEYS =
-                List.of(KEY_NAME, KEY_PREFIX, KEY_VALUE, KEY_POSITION, KEY_PERSONAL_VALUE, KEY_EMPTY_NAME);
+                List.of(KEY_NAME, KEY_PREFIX, KEY_VALUE, KEY_UUID, KEY_POSITION, KEY_PERSONAL_VALUE, KEY_EMPTY_NAME);
         public static final @NotNull List<String> REQUIRED_KEYS = List.of(KEY_NAME, KEY_VALUE);
 
         public Placeholders {
             name = required(NAME, name, DEFAULT_NAME);
             value = required(VALUE, value, DEFAULT_VALUE);
+            if (uuid.equals(DEFAULT_UUID) && !name.equals(DEFAULT_NAME)) {
+                uuid = "";
+            }
         }
 
         public @NotNull Placeholders with(@NotNull Map<String, String> overrides) {
+            String rowName = overrides.getOrDefault(KEY_NAME, name);
             return new Placeholders(
-                    overrides.getOrDefault(KEY_NAME, name),
+                    rowName,
                     overrides.getOrDefault(KEY_PREFIX, prefix),
                     overrides.getOrDefault(KEY_VALUE, value),
+                    overrides.getOrDefault(KEY_UUID, rowName.equals(name) ? uuid : ""),
                     overrides.getOrDefault(KEY_POSITION, position),
                     overrides.getOrDefault(KEY_PERSONAL_VALUE, personalValue),
                     overrides.getOrDefault(KEY_EMPTY_NAME, emptyName));

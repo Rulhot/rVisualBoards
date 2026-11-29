@@ -2,11 +2,12 @@ package ru.rulhot.rVisualBoards;
 
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.event.PacketListenerCommon;
-import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.incendo.cloud.execution.ExecutionCoordinator;
+import org.incendo.cloud.paper.PaperCommandManager;
 import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.command.BoardCommand;
 import ru.rulhot.rVisualBoards.command.sub.CreateSubCommand;
@@ -18,6 +19,8 @@ import ru.rulhot.rVisualBoards.command.sub.ReloadSubCommand;
 import ru.rulhot.rVisualBoards.command.sub.RemoveSubCommand;
 import ru.rulhot.rVisualBoards.command.sub.PreviewSubCommand;
 import ru.rulhot.rVisualBoards.hologram.HologramKeys;
+import ru.rulhot.rVisualBoards.hook.MiniPlaceholdersHook;
+import ru.rulhot.rVisualBoards.hook.ResourcePackHooks;
 import ru.rulhot.rVisualBoards.listener.HologramClickListener;
 import ru.rulhot.rVisualBoards.listener.HologramSwingListener;
 import ru.rulhot.rVisualBoards.listener.HologramScrollListener;
@@ -26,12 +29,12 @@ import ru.rulhot.rVisualBoards.listener.WorldListener;
 import ru.rulhot.rVisualBoards.manager.ConfigManager;
 import ru.rulhot.rVisualBoards.manager.HologramManager;
 import ru.rulhot.rVisualBoards.manager.TopManager;
-import ru.rulhot.rVisualBoards.model.Settings;
 import ru.rulhot.rVisualBoards.service.BoardService;
 import ru.rulhot.rVisualBoards.service.LeaderboardService;
 import ru.rulhot.rVisualBoards.service.ReloadService;
 import ru.rulhot.rVisualBoards.storage.BoardRepository;
 import ru.rulhot.rVisualBoards.util.Metrics;
+import ru.rulhot.rVisualBoards.util.MessageUtil;
 import ru.rulhot.rVisualBoards.util.SchedulerUtil;
 import ru.rulhot.rVisualBoards.util.UpdateChecker;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
@@ -51,6 +54,9 @@ public final class RVisualBoards extends JavaPlugin {
     @Override
     public void onEnable() {
         Logger.setup(this);
+        PluginManager pluginManager = getServer().getPluginManager();
+        MessageUtil.setMiniPlaceholders(MiniPlaceholdersHook.find(pluginManager));
+        MessageUtil.setGlyphs(ResourcePackHooks.find(pluginManager));
         SchedulerUtil scheduler = new SchedulerUtil(this);
         HologramKeys keys = HologramKeys.create(this);
 
@@ -63,7 +69,6 @@ public final class RVisualBoards extends JavaPlugin {
         ReloadService reloads = new ReloadService(scheduler, config, tops, boards, leaderboards, holograms);
         reloadService = reloads;
 
-        PluginManager pluginManager = getServer().getPluginManager();
         for (Permission permission : PERMISSIONS) {
             if (pluginManager.getPermission(permission.getName()) == null) {
                 pluginManager.addPermission(permission);
@@ -86,9 +91,10 @@ public final class RVisualBoards extends JavaPlugin {
                 new ListSubCommand(config, boardService),
                 new ReloadSubCommand(config, reloads, scheduler)));
         ConfigManager.Startup startup = config.readStartup();
-        Settings.Command settings = startup.command();
-        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS,
-                event -> event.registrar().register(command.build(settings.name()), settings.aliases()));
+        var commandManager = PaperCommandManager.builder()
+                .executionCoordinator(ExecutionCoordinator.simpleCoordinator())
+                .buildOnEnable(this);
+        command.register(commandManager, startup.command());
 
         if (startup.metrics()) {
             metrics = new Metrics(this, BSTATS_ID);
@@ -101,6 +107,8 @@ public final class RVisualBoards extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        MessageUtil.setMiniPlaceholders(null);
+        MessageUtil.setGlyphs(null);
         PacketListenerCommon currentClicks = clickListener;
         clickListener = null;
         if (currentClicks != null) {

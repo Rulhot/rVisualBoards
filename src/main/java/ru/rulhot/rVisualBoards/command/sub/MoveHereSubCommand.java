@@ -1,10 +1,9 @@
 package ru.rulhot.rVisualBoards.command.sub;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import lombok.RequiredArgsConstructor;
+import org.incendo.cloud.Command.Builder;
+import org.incendo.cloud.CommandManager;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
@@ -25,14 +24,11 @@ public final class MoveHereSubCommand implements SubCommand {
     private final @NotNull BoardService boards;
 
     @Override
-    public @NotNull LiteralArgumentBuilder<CommandSourceStack> node() {
-        return Commands.literal(NAME)
-                .executes(context -> SubCommand.usage(config, context, "movehere.usage"))
-                .then(SubCommand.board(boards)
-                        .executes(context -> {
-                            move(context.getSource().getSender(), SubCommand.boardId(context));
-                            return Command.SINGLE_SUCCESS;
-                        }));
+    public void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Builder<CommandSourceStack> root) {
+        var command = root.literal(NAME);
+        manager.command(command.handler(context -> config.send(SubCommand.sender(context), "movehere.usage")));
+        manager.command(SubCommand.board(command, boards)
+                .handler(context -> move(SubCommand.sender(context), SubCommand.boardId(context))));
     }
 
     private void move(@NotNull CommandSender sender, @NotNull String id) {

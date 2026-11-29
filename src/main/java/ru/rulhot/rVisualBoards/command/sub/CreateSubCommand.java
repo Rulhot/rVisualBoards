@@ -1,14 +1,12 @@
 package ru.rulhot.rVisualBoards.command.sub;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.context.CommandContext;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import lombok.RequiredArgsConstructor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.incendo.cloud.Command.Builder;
+import org.incendo.cloud.CommandManager;
+import org.incendo.cloud.context.CommandContext;
 import org.jetbrains.annotations.NotNull;
 import ru.rulhot.rVisualBoards.command.SubCommand;
 import ru.rulhot.rVisualBoards.manager.ConfigManager;
@@ -18,6 +16,8 @@ import ru.rulhot.rVisualBoards.service.BoardService;
 import ru.rulhot.rVisualBoards.service.BoardService.CreateResult;
 
 import java.util.Map;
+
+import static org.incendo.cloud.parser.standard.StringParser.stringParser;
 
 @RequiredArgsConstructor
 public final class CreateSubCommand implements SubCommand {
@@ -30,24 +30,17 @@ public final class CreateSubCommand implements SubCommand {
     private final @NotNull TopManager tops;
 
     @Override
-    public @NotNull LiteralArgumentBuilder<CommandSourceStack> node() {
-        return Commands.literal(NAME)
-                .executes(context -> SubCommand.usage(config, context, "create.usage"))
-                .then(Commands.argument(ID, StringArgumentType.word())
-                        .executes(context -> {
-                            config.send(context.getSource().getSender(), "create.no-type",
-                                    Map.of("id", id(context), "types", String.join(LIST_SEPARATOR, tops.ids())));
-                            return Command.SINGLE_SUCCESS;
-                        })
-                        .then(SubCommand.type(tops)
-                                .executes(context -> {
-                                    create(context);
-                                    return Command.SINGLE_SUCCESS;
-                                })));
+    public void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Builder<CommandSourceStack> root) {
+        var command = root.literal(NAME);
+        var withId = command.required(ID, stringParser());
+        manager.command(command.handler(context -> config.send(SubCommand.sender(context), "create.usage")));
+        manager.command(withId.handler(context -> config.send(SubCommand.sender(context), "create.no-type",
+                Map.of("id", id(context), "types", String.join(LIST_SEPARATOR, tops.ids())))));
+        manager.command(SubCommand.type(withId, tops).handler(this::create));
     }
 
     private void create(@NotNull CommandContext<CommandSourceStack> context) {
-        CommandSender sender = context.getSource().getSender();
+        CommandSender sender = SubCommand.sender(context);
         Player player = SubCommand.player(config, sender);
         if (player == null || !SubCommand.isReady(config, sender)) {
             return;
@@ -67,6 +60,6 @@ public final class CreateSubCommand implements SubCommand {
     }
 
     private static @NotNull String id(@NotNull CommandContext<CommandSourceStack> context) {
-        return PlacedBoard.normalizeId(StringArgumentType.getString(context, ID));
+        return PlacedBoard.normalizeId(context.get(ID));
     }
 }

@@ -2,11 +2,13 @@ package ru.rulhot.rVisualBoards.manager;
 
 import lombok.RequiredArgsConstructor;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import ru.rulhot.rVisualBoards.hologram.FontMetrics;
 import ru.rulhot.rVisualBoards.model.Settings;
 import ru.rulhot.rVisualBoards.model.Settings.Advanced;
 import ru.rulhot.rVisualBoards.model.Settings.Animation;
@@ -17,11 +19,17 @@ import ru.rulhot.rVisualBoards.model.Settings.Sounds;
 import ru.rulhot.rVisualBoards.model.Settings.Hover;
 import ru.rulhot.rVisualBoards.model.Settings.Placeholders;
 import ru.rulhot.rVisualBoards.model.Settings.Scroll;
+import ru.rulhot.rVisualBoards.resourcepack.ResourcePackFonts;
+import ru.rulhot.rVisualBoards.resourcepack.ResourcePackFonts.Font;
 import ru.rulhot.rVisualBoards.util.MessageUtil;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +39,7 @@ import java.util.regex.Pattern;
 public final class ConfigManager {
 
     private static final @NotNull String MESSAGES_FILE = "messages.yml";
+    private static final String PACK_FOLDER = "resourcepacks";
     private static final @NotNull String MESSAGE_PREFIX = "prefix";
     private static final @NotNull String PREFIX_TOKEN = "{prefix}";
     private static final @NotNull String COMMAND_TOKEN = "{command}";
@@ -49,6 +58,7 @@ public final class ConfigManager {
     private final @NotNull JavaPlugin plugin;
 
     private volatile @Nullable Settings settings;
+    private volatile @NotNull FontMetrics fontMetrics = new FontMetrics(Map.of());
     private volatile @NotNull Messages messages = Messages.EMPTY;
     private volatile @NotNull String command = Settings.Command.DEFAULT_NAME;
 
@@ -58,16 +68,46 @@ public final class ConfigManager {
         if (settingsFile == null || messagesFile == null) {
             return null;
         }
-        return new Snapshot(parseSettings(settingsFile), parseMessages(messagesFile));
+        Settings parsed = parseSettings(settingsFile);
+        Map<Key, Font> fonts = readFontPacks(plugin.getDataFolder().toPath().resolve(PACK_FOLDER));
+        return new Snapshot(parsed, parseMessages(messagesFile), new FontMetrics(parsed.advanced().charWidths(), fonts));
     }
 
     public void apply(@NotNull Snapshot snapshot) {
         messages = snapshot.messages();
+        fontMetrics = snapshot.fontMetrics();
         settings = snapshot.settings();
     }
 
     public @Nullable Settings settings() {
         return settings;
+    }
+
+    public @NotNull FontMetrics fontMetrics() {
+        return fontMetrics;
+    }
+
+    static Map<Key, Font> readFontPacks(Path folder) {
+        Map<Key, Font> fonts = new HashMap<>();
+        try {
+            Files.createDirectories(folder);
+            try (var files = Files.list(folder)) {
+                List<Path> packs = files.filter(Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip"))
+                        .sorted().toList();
+                for (Path pack : packs) {
+                    try {
+                        ResourcePackFonts.read(pack).forEach((id, font) -> fonts.merge(id, font, Font::overlay));
+                    } catch (IOException | RuntimeException exception) {
+                        Logger.warn("Не удалось прочитать шрифты ресурспака " + pack.getFileName()
+                                + ": " + exception.getMessage());
+                    }
+                }
+            }
+        } catch (IOException exception) {
+            Logger.warn("Не удалось прочитать папку ресурспаков: " + exception.getMessage());
+        }
+        return Map.copyOf(fonts);
     }
 
     public @NotNull Startup readStartup() {
@@ -97,7 +137,7 @@ public final class ConfigManager {
             return;
         }
         if (!(audience instanceof ConsoleCommandSender)) {
-            audience.sendMessage(MessageUtil.parseText(raw.replace(PREFIX_TOKEN, current.prefix()), placeholders));
+            audience.sendMessage(MessageUtil.parseText(raw.replace(PREFIX_TOKEN, current.prefix()), placeholders, audience));
             return;
         }
         String console = HEX_TAG.matcher(raw.replace(PREFIX_TOKEN, "[" + plugin.getName() + "] ")).replaceAll("");
@@ -132,6 +172,7 @@ public final class ConfigManager {
                         file.integer(Hover.DURATION, Hover.DEFAULT_DURATION)),
                 new Scroll(
                         file.bool(Scroll.ENABLED, Scroll.DEFAULT_ENABLED),
+                        file.bool(Scroll.SMOOTH_ANIMATION, Scroll.DEFAULT_SMOOTH_ANIMATION),
                         file.integer(Scroll.MAX_PLACES, Scroll.DEFAULT_MAX_PLACES),
                         file.integer(Scroll.STEP, Scroll.DEFAULT_STEP),
                         file.decimal(Scroll.DISTANCE, Scroll.DEFAULT_DISTANCE),
@@ -144,7 +185,9 @@ public final class ConfigManager {
                         file.integer(Animation.STAGGER, Animation.DEFAULT_STAGGER),
                         file.decimal(Animation.DISTANCE, Animation.DEFAULT_DISTANCE)),
                 new Settings.Nicknames(
-                        file.string("nicknames.own-format", Settings.Nicknames.DEFAULT_OWN_FORMAT)),
+                        file.string("nicknames.own-format", Settings.Nicknames.DEFAULT_OWN_FORMAT),
+                        file.bool("nicknames.punishments.enabled", true),
+                        file.string("nicknames.punishments.banned-format", Settings.Nicknames.DEFAULT_BANNED_FORMAT)),
                 new Advanced(
                         file.integer(Advanced.VIEWER_CHECK_INTERVAL, Advanced.DEFAULT_VIEWER_CHECK_INTERVAL),
                         file.integer(Advanced.HOVER_CHECK_INTERVAL, Advanced.DEFAULT_HOVER_CHECK_INTERVAL),
@@ -152,6 +195,7 @@ public final class ConfigManager {
                                 file.string(Placeholders.NAME, Placeholders.DEFAULT_NAME),
                                 file.string(Placeholders.PREFIX, Placeholders.DEFAULT_PREFIX),
                                 file.string(Placeholders.VALUE, Placeholders.DEFAULT_VALUE),
+                                file.string(Placeholders.UUID, Placeholders.DEFAULT_UUID),
                                 file.string(Placeholders.POSITION, Placeholders.DEFAULT_POSITION),
                                 file.string(Placeholders.PERSONAL_VALUE, Placeholders.DEFAULT_PERSONAL_VALUE),
                                 file.string(Placeholders.EMPTY_NAME, Placeholders.DEFAULT_EMPTY_NAME)),
@@ -211,7 +255,7 @@ public final class ConfigManager {
     public record Startup(@NotNull Settings.Command command, boolean metrics, boolean updateCheck) {
     }
 
-    public record Snapshot(@NotNull Settings settings, @NotNull Messages messages) {
+    public record Snapshot(@NotNull Settings settings, @NotNull Messages messages, @NotNull FontMetrics fontMetrics) {
     }
 
     public record Messages(@NotNull String prefix, @NotNull Map<String, String> entries,

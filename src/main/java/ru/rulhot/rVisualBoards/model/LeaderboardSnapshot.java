@@ -4,6 +4,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 public record LeaderboardSnapshot(long version, @NotNull List<Entry> entries, boolean complete) {
@@ -54,11 +55,30 @@ public record LeaderboardSnapshot(long version, @NotNull List<Entry> entries, bo
     public record Key(@NotNull String id, @NotNull TopDefinition.Period period) {
     }
 
-    public record Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value) {
+    public record Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value,
+                        @NotNull PunishmentStatus punishment, @NotNull Map<String, String> fields) {
+
+        public Entry {
+            fields = Map.copyOf(fields);
+        }
+
+        public Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value,
+                     @NotNull PunishmentStatus punishment) {
+            this(place, prefix, name, value, punishment, Map.of());
+        }
+
+        public Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value) {
+            this(place, prefix, name, value, PunishmentStatus.NONE);
+        }
     }
 
-    public record Standing(@NotNull String position, @NotNull String value, boolean ranked) {
+    public record Standing(@NotNull String position, @NotNull String value, boolean ranked,
+                           @NotNull PunishmentStatus punishment) {
 
         public static final @NotNull Standing UNKNOWN = new Standing("0", "0", false);
+
+        public Standing(@NotNull String position, @NotNull String value, boolean ranked) {
+            this(position, value, ranked, PunishmentStatus.NONE);
+        }
     }
 }

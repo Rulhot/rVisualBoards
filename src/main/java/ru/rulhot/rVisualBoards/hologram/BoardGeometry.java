@@ -1,6 +1,7 @@
 package ru.rulhot.rVisualBoards.hologram;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.model.BoardLayout;
 
 import java.util.ArrayList;
@@ -28,7 +29,10 @@ record BoardGeometry(
 
     static final double PIXEL = 0.025D;
     static final double LINE_PIXELS = 10D;
+    static final double FIRST_LINE_HEIGHT = LINE_PIXELS - 1D;
+    static final double FONT_BASELINE = 7D;
     static final double LINE = PIXEL * LINE_PIXELS;
+    static final double TEXTURE_TEXT_DEPTH = PIXEL / 8D;
     static final int NO_BUTTON = -1;
     static final int NO_ROW = 0;
 
@@ -161,6 +165,31 @@ record BoardGeometry(
         return boxBottom + (boxHeight - LINE * scale) / 2D;
     }
 
+    @Nullable Box summary(@NotNull BoardLayout layout) {
+        int skin = layout.textures().get("personal-row");
+        boolean bottomButtons = buttonCount > 0 && layout.buttons().side() == BoardLayout.Buttons.Side.BOTTOM;
+        if (layout.paged() || bottomButtons || !layout.table().personalRow() || layout.footer().height() <= 0D
+                || skin == 0 || skin != layout.textures().get("footer")) {
+            return null;
+        }
+        double bottom = layout.spacing().padding();
+        return new Box(0D, bottom, width, standingBottom + line + layout.spacing().gap() - bottom);
+    }
+
+    static TextPlacement fitText(FontMetrics.TextBounds bounds, double width, double bottom, double height,
+                                 double maxScale) {
+        double padding = Math.min(PIXEL, height / 8D);
+        double inkHeight = bounds.top() - bounds.bottom();
+        double widthScale = width / ((bounds.width() + 4D) * PIXEL);
+        double heightScale = (height - 2D * padding) / (Math.max(1D, inkHeight) * PIXEL);
+        double scale = Math.min(maxScale, Math.min(widthScale, heightScale));
+        double center = bottom + height / 2D;
+        return new TextPlacement(center - (bounds.top() + bounds.bottom()) / 2D * PIXEL * scale, scale);
+    }
+
+    record TextPlacement(double bottom, double scale) {
+    }
+
     static int windowStart(int start, int selected, int visible) {
         if (selected < start) {
             return selected;
@@ -170,6 +199,11 @@ record BoardGeometry(
 
     double rowBottom(int slot) {
         return rowsBottom + (rows - slot) * line;
+    }
+
+    Box rowCell(BoardLayout.Column column, double bottom, double spacing) {
+        double gap = Math.min(spacing, line / 2D);
+        return new Box(column.center(), bottom + gap / 2D, column.width(), line - gap);
     }
 
     int rowAt(double x, double y) {

@@ -1,0 +1,102 @@
+tops:
+  deaths:
+    board: statistic_deaths
+    title: "<#e5f7c9>Топ смертей <gray>· <#38ffc0>{period}"
+
+periods: [daily, weekly, alltime]
+period-names:
+  daily: "24 часа"
+  weekly: "Неделя"
+  alltime: "Всё время"
+
+formats:
+  row-place: "<#e5f7c9><italic>{place}</italic>"
+  row-name: "<#e5f7c9>{name}"
+  row-value: "<#e5f7c9>{value}"
+  empty-place: "<gray>{place}"
+  empty-name: "<gray>—"
+  empty-value: "<gray>—"
+  personal-place: "<#d3e9b6>{position}"
+  personal-place-unranked: "<gray>—"
+  personal-name: "<#abff1a>Ваше место"
+  personal-value: "<#d3e9b6>{value}"
+  footer: "<font:rvisualboards:controls><white>p</white></font> <#abff1a>период    <font:rvisualboards:controls><white>s</white></font> <#abff1a>листать"
+
+table:
+  width: 6.0
+  rows: 10
+  text-scale: 1.1
+  title-scale: 1.2
+  personal-row: true
+  full-bright: true
+  shadow: false
+
+buttons:
+  enabled: false
+tabs:
+  enabled: false
+
+columns:
+  place:
+    from: -3.0
+    to: -2.42
+    align: CENTER
+  name:
+    from: -2.38
+    to: 0.9
+    align: LEFT
+  value:
+    from: 0.94
+    to: 3.0
+    align: CENTER
+
+textures:
+  font: "rvisualboards:panels"
+  title: "t"
+  personal-row: "t"
+  footer: "t"
+  cells:
+    place:
+      normal: "a"
+      first: "b"
+      second: "c"
+      third: "d"
+    name:
+      normal: "e"
+      first: "g"
+      second: "h"
+      third: "i"
+    value:
+      normal: "j"
+      first: "k"
+      second: "l"
+      third: "m"
+
+colors:
+  title: "#80000000"
+  header: "#00000000"
+  column: "#80000000"
+  personal-row: "#80000000"
+
+spacing:
+  padding: 0.06
+  title-height: 0.30
+  header-height: 0.05
+  gap: 0.018
+  cell-padding: 0.13
+  buttons-margin: 0.14
+  depth-step: 0.012
+
+scrollbar:
+  enabled: true
+  width: 0.018
+  margin: 0.04
+  track: "#A6000000"
+  thumb: "#FF38FFC0"
+
+footer:
+  height: 0.30
+  color: "#80000000"
+
+clicks:
+  table: RIGHT

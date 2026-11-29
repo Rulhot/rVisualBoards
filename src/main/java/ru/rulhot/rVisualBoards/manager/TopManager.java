@@ -1,5 +1,7 @@
 package ru.rulhot.rVisualBoards.manager;
 
+import net.kyori.adventure.key.InvalidKeyException;
+import net.kyori.adventure.key.Key;
 import lombok.RequiredArgsConstructor;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -11,6 +13,7 @@ import ru.rulhot.rVisualBoards.model.BoardLayout.Clicks;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Clicks.MouseKey;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Colors;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Column;
+import ru.rulhot.rVisualBoards.model.BoardLayout.ColumnContent;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Columns;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Spacing;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Tabs;
@@ -27,12 +30,14 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
@@ -42,6 +47,8 @@ public final class TopManager {
 
     private static final @NotNull String EXTENSION = ".yml";
     private static final @NotNull String SEPARATOR = "/";
+    private static final String TABLE_COLUMNS = "table-columns";
+    private static final Set<String> STANDARD_FIELDS = Set.of("place", "prefix", "name", "value", "position", "period");
 
     private final @NotNull JavaPlugin plugin;
     private final @NotNull File jar;
@@ -112,12 +119,13 @@ public final class TopManager {
     static @NotNull List<TopDefinition> parseTops(@NotNull ConfigFile file) {
         Map<FormatKey, String> defaults = parseFormats(file, TopDefinition.FORMATS, Map.of());
         Map<String, String> placeholders = parsePlaceholders(file, TopDefinition.PLACEHOLDERS, Map.of());
+        Map<String, String> rowFields = parseRowFields(file, TopDefinition.ROW_FIELDS, Map.of());
         List<Period> periods = file.enumList(TopDefinition.PERIODS, Period.class, TopDefinition.DEFAULT_PERIODS);
         Map<Period, String> periodNames = parsePeriodNames(file);
         List<String> rowClick = file.stringList(TopDefinition.ROW_CLICK, List.of());
         Map<String, TopDefinition> result = new LinkedHashMap<>();
         for (String key : file.keys(TopDefinition.TOPS)) {
-            TopDefinition top = parseTop(file, key, defaults, placeholders, periods, periodNames, rowClick);
+            TopDefinition top = parseTop(file, key, defaults, placeholders, rowFields, periods, periodNames, rowClick);
             if (top != null && result.putIfAbsent(top.id(), top) != null) {
                 file.warn(ConfigFile.join(TopDefinition.TOPS, key), "топ с таким ID уже есть, пропускаю");
             }
@@ -129,12 +137,14 @@ public final class TopManager {
     }
 
     static @NotNull BoardLayout parseLayout(@NotNull ConfigFile file) {
+        Table table = parseTable(file);
+        Columns columns = parseColumns(file, table.width());
         return new BoardLayout(
                 file.bool("paged", false),
-                parseTable(file),
+                table,
                 parseButtons(file),
                 parseTabs(file),
-                parseColumns(file),
+                columns,
                 parseColors(file),
                 parseSpacing(file),
                 new BoardLayout.Scrollbar(
@@ -146,7 +156,39 @@ public final class TopManager {
                 new BoardLayout.Footer(
                         spacing(file, BoardLayout.Footer.HEIGHT, BoardLayout.Footer.NONE.height()),
                         file.color(BoardLayout.Footer.COLOR, BoardLayout.Footer.NONE.color())),
-                parseClicks(file));
+                parseClicks(file), parseTextures(file, columns));
+    }
+
+    private static BoardLayout.Textures parseTextures(ConfigFile file, Columns columns) {
+        if (!file.isSection("textures")) return BoardLayout.Textures.NONE;
+        Key font;
+        try {
+            font = Key.key(file.string("textures.font", "minecraft:default"));
+        } catch (InvalidKeyException exception) {
+            file.warn("textures.font", "неверный ID шрифта, оставляю однотонные панели");
+            return BoardLayout.Textures.NONE;
+        }
+        Map<String, Integer> glyphs = new LinkedHashMap<>();
+        for (String panel : BoardLayout.Textures.PANELS) {
+            readTexture(file, glyphs, panel);
+        }
+        for (Column column : columns.ordered()) {
+            for (String rank : BoardLayout.Textures.RANKS) {
+                readTexture(file, glyphs, "cells." + column.id() + "." + rank);
+            }
+        }
+        return new BoardLayout.Textures(font, glyphs);
+    }
+
+    private static void readTexture(ConfigFile file, Map<String, Integer> glyphs, String key) {
+        String path = "textures." + key;
+        String glyph = file.string(path, "");
+        if (glyph.isEmpty()) return;
+        if (glyph.codePointCount(0, glyph.length()) != 1 || glyph.isBlank()) {
+            file.warn(path, "ожидается один символ bitmap-шрифта");
+            return;
+        }
+        glyphs.put(key, glyph.codePointAt(0));
     }
 
     private static @NotNull Clicks parseClicks(@NotNull ConfigFile file) {
@@ -160,6 +202,7 @@ public final class TopManager {
     private static @Nullable TopDefinition parseTop(@NotNull ConfigFile file, @NotNull String key,
                                                    @NotNull Map<FormatKey, String> defaults,
                                                    @NotNull Map<String, String> placeholders,
+                                                   @NotNull Map<String, String> rowFields,
                                                    @NotNull List<Period> periods,
                                                    @NotNull Map<Period, String> periodNames,
                                                    @NotNull List<String> rowClick) {
@@ -183,9 +226,25 @@ public final class TopManager {
                 file.optionalColor(ConfigFile.join(path, TopDefinition.BUTTON_COLOR)),
                 parseFormats(file, ConfigFile.join(path, TopDefinition.FORMATS), defaults),
                 parsePlaceholders(file, ConfigFile.join(path, TopDefinition.PLACEHOLDERS), placeholders),
+                parseRowFields(file, ConfigFile.join(path, TopDefinition.ROW_FIELDS), rowFields),
                 periodNames,
                 file.stringList(ConfigFile.join(path, TopDefinition.ROW_CLICK), rowClick),
                 file.sound(ConfigFile.join(path, TopDefinition.SWITCH_SOUND)));
+    }
+
+    private static Map<String, String> parseRowFields(ConfigFile file, String path, Map<String, String> defaults) {
+        Map<String, String> fields = new LinkedHashMap<>(defaults);
+        for (String id : file.keys(path)) {
+            String key = ConfigFile.join(path, id);
+            if (!PlacedBoard.isValidId(id) || STANDARD_FIELDS.contains(id)) {
+                file.warn(key, "ожидается свободный ID поля из латиницы, цифр, _ и -");
+                continue;
+            }
+            String template = file.string(key, "");
+            if (template.isBlank()) fields.remove(id);
+            else fields.put(id, template);
+        }
+        return fields;
     }
 
     private static @NotNull Map<String, String> parsePlaceholders(@NotNull ConfigFile file, @NotNull String path,
@@ -254,7 +313,34 @@ public final class TopManager {
                 scale(file, Tabs.TEXT_SCALE, Tabs.DEFAULT_TEXT_SCALE));
     }
 
-    private static @NotNull Columns parseColumns(@NotNull ConfigFile file) {
+    private static @NotNull Columns parseColumns(@NotNull ConfigFile file, double width) {
+        if (file.isSection(TABLE_COLUMNS)) {
+            List<Column> columns = new ArrayList<>();
+            for (String id : file.keys(TABLE_COLUMNS)) {
+                String path = ConfigFile.join(TABLE_COLUMNS, id);
+                if (!PlacedBoard.isValidId(id) || !file.isSection(path)) {
+                    file.warn(path, "ожидается колонка с ID из латиницы, цифр, _ и -");
+                    continue;
+                }
+                double from = file.decimal(ConfigFile.join(path, Columns.FROM), -width / 2D);
+                double to = file.decimal(ConfigFile.join(path, Columns.TO), width / 2D);
+                if (from < -width / 2D || to > width / 2D || !(to > from)) {
+                    file.warn(path, "границы колонки должны идти слева направо и помещаться в table.width");
+                    continue;
+                }
+                String text = file.string(ConfigFile.join(path, "text"), "");
+                ColumnContent content = new ColumnContent(
+                        file.string(ConfigFile.join(path, "header"), ""), text,
+                        file.string(ConfigFile.join(path, "empty"), ""),
+                        file.string(ConfigFile.join(path, "personal"), ""),
+                        file.bool(ConfigFile.join(path, "highlight-own"), text.contains("{name}")));
+                columns.add(new Column(from, to,
+                        file.enumValue(ConfigFile.join(path, Columns.ALIGN), TextDisplay.TextAlignment.class,
+                                TextDisplay.TextAlignment.CENTER), id, content));
+            }
+            if (!columns.isEmpty()) return new Columns(columns);
+            file.warn(TABLE_COLUMNS, "нет корректных колонок, использую стандартные");
+        }
         return new Columns(
                 parseColumn(file, Columns.PLACE, Columns.DEFAULT_PLACE),
                 parseColumn(file, Columns.NAME, Columns.DEFAULT_NAME),

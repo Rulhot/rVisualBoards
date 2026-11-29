@@ -1,0 +1,116 @@
+tops:
+  pvp:
+    board: statistic_player_kills
+    title: "<#e5f7c9>Топ PvP <gray>· <#38ffc0>{period}"
+
+periods: [alltime]
+period-names:
+  alltime: "Всё время"
+
+# Добавьте statistic_deaths в extras в config.yml ajLeaderboards.
+row-fields:
+  deaths: "%ajlb_lb_{board}_{place}_{type}_extra_statistic_deaths%"
+
+table:
+  width: 7.0
+  rows: 10
+  text-scale: 1.1
+  title-scale: 1.2
+  personal-row: true
+  full-bright: true
+  shadow: false
+
+buttons:
+  enabled: false
+tabs:
+  enabled: false
+
+table-columns:
+  rank:
+    from: -3.5
+    to: -2.83
+    align: CENTER
+    header: "<#abff1a>№"
+    text: "<#e5f7c9><italic>{place}</italic>"
+    empty: "<gray>{place}"
+  player:
+    from: -2.79
+    to: 0.22
+    align: LEFT
+    header: "<#abff1a>Игрок"
+    text: "<#e5f7c9>{name}"
+    empty: "<gray>—"
+  kills:
+    from: 0.26
+    to: 1.83
+    align: CENTER
+    header: "<#abff1a>Убийства"
+    text: "<#e5f7c9>{value}"
+    empty: "<gray>—"
+  deaths:
+    from: 1.87
+    to: 3.5
+    align: CENTER
+    header: "<#abff1a>Смерти"
+    text: "<#e5f7c9>{deaths}"
+    empty: "<gray>—"
+
+formats:
+  personal-place: "<#d3e9b6>{position}"
+  personal-place-unranked: "<gray>—"
+  personal-name: "<#abff1a>Ваше место"
+  footer: "<font:rvisualboards:controls><white>s</white></font> <#abff1a>листать"
+
+textures:
+  font: "rvisualboards:panels"
+  title: "t"
+  header: "t"
+  personal-row: "t"
+  footer: "t"
+  cells:
+    rank:
+      normal: "a"
+      first: "b"
+      second: "c"
+      third: "d"
+    player:
+      normal: "e"
+      first: "g"
+      second: "h"
+      third: "i"
+    kills:
+      normal: "j"
+      first: "k"
+      second: "l"
+      third: "m"
+    deaths:
+      normal: "j"
+      first: "k"
+      second: "l"
+      third: "m"
+
+colors:
+  title: "#80000000"
+  header: "#80000000"
+  column: "#80000000"
+  personal-row: "#80000000"
+
+spacing:
+  padding: 0.06
+  title-height: 0.34
+  header-height: 0.30
+  gap: 0.018
+  cell-padding: 0.13
+  buttons-margin: 0.14
+  depth-step: 0.012
+
+scrollbar:
+  enabled: true
+  width: 0.018
+  margin: 0.04
+  track: "#A6000000"
+  thumb: "#FF38FFC0"
+
+footer:
+  height: 0.30
+  color: "#80000000"

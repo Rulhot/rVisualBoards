@@ -1,15 +1,12 @@
 package ru.rulhot.rVisualBoards.command;
 
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.builder.RequiredArgumentBuilder;
-import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.suggestion.SuggestionProvider;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.Commands;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.incendo.cloud.Command.Builder;
+import org.incendo.cloud.CommandManager;
+import org.incendo.cloud.context.CommandContext;
+import org.incendo.cloud.suggestion.SuggestionProvider;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.manager.ConfigManager;
@@ -21,48 +18,48 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.function.Function;
 
+import static org.incendo.cloud.parser.standard.StringParser.stringParser;
+
 public interface SubCommand {
 
     @NotNull String BOARD = "board";
     @NotNull String TYPE = "type";
     @NotNull String LIST_SEPARATOR = ", ";
 
-    @NotNull LiteralArgumentBuilder<CommandSourceStack> node();
+    void register(@NotNull CommandManager<CommandSourceStack> manager, @NotNull Builder<CommandSourceStack> root);
 
-    static @NotNull RequiredArgumentBuilder<CommandSourceStack, String> board(@NotNull BoardService boards) {
-        return Commands.argument(BOARD, StringArgumentType.word()).suggests(suggest(context -> boards.ids()));
+    static @NotNull Builder<CommandSourceStack> board(@NotNull Builder<CommandSourceStack> command,
+                                                      @NotNull BoardService boards) {
+        return command.required(BOARD, stringParser(), suggest(context -> boards.ids()));
     }
 
     static @NotNull String boardId(@NotNull CommandContext<CommandSourceStack> context) {
-        return PlacedBoard.normalizeId(StringArgumentType.getString(context, BOARD));
+        return PlacedBoard.normalizeId(context.get(BOARD));
     }
 
-    static @NotNull RequiredArgumentBuilder<CommandSourceStack, String> type(@NotNull TopManager tops) {
-        return Commands.argument(TYPE, StringArgumentType.word()).suggests(suggest(context -> tops.ids()));
+    static @NotNull Builder<CommandSourceStack> type(@NotNull Builder<CommandSourceStack> command,
+                                                     @NotNull TopManager tops) {
+        return command.required(TYPE, stringParser(), suggest(context -> tops.ids()));
     }
 
     static @Nullable String typeId(@NotNull ConfigManager config, @NotNull TopManager tops,
                                    @NotNull CommandContext<CommandSourceStack> context) {
-        String type = PlacedBoard.normalizeId(StringArgumentType.getString(context, TYPE));
+        String type = PlacedBoard.normalizeId(context.get(TYPE));
         if (tops.find(type) != null) {
             return type;
         }
-        config.send(context.getSource().getSender(), "type-missing",
+        config.send(sender(context), "type-missing",
                 Map.of("type", type, "types", String.join(LIST_SEPARATOR, tops.ids())));
         return null;
     }
 
     static @NotNull SuggestionProvider<CommandSourceStack> suggest(
             @NotNull Function<CommandContext<CommandSourceStack>, Collection<String>> options) {
-        return (context, builder) -> {
-            String prefix = builder.getRemainingLowerCase();
-            for (String option : options.apply(context)) {
-                if (option.startsWith(prefix)) {
-                    builder.suggest(option);
-                }
-            }
-            return builder.buildFuture();
-        };
+        return SuggestionProvider.blockingStrings((context, input) -> options.apply(context));
+    }
+
+    static @NotNull CommandSender sender(@NotNull CommandContext<CommandSourceStack> context) {
+        return context.sender().getSender();
     }
 
     static @Nullable Player player(@NotNull ConfigManager config, @NotNull CommandSender sender) {
@@ -71,12 +68,6 @@ public interface SubCommand {
         }
         config.send(sender, "player-only");
         return null;
-    }
-
-    static int usage(@NotNull ConfigManager config, @NotNull CommandContext<CommandSourceStack> context,
-                     @NotNull String key) {
-        config.send(context.getSource().getSender(), key);
-        return Command.SINGLE_SUCCESS;
     }
 
     static boolean isReady(@NotNull ConfigManager config, @NotNull CommandSender sender) {

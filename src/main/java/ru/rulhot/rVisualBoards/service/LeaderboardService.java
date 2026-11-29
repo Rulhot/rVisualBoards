@@ -1,16 +1,19 @@
 package ru.rulhot.rVisualBoards.service;
 
+import com.destroystokyo.paper.profile.PlayerProfile;
+import io.papermc.paper.ban.BanListType;
 import lombok.RequiredArgsConstructor;
-import me.clip.placeholderapi.PlaceholderAPI;
 import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
+import org.bukkit.ban.ProfileBanList;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import ru.rulhot.rVisualBoards.hook.PunishmentHook;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot.Entry;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot.Key;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot.Standing;
+import ru.rulhot.rVisualBoards.model.PunishmentStatus;
 import ru.rulhot.rVisualBoards.model.Settings;
 import ru.rulhot.rVisualBoards.model.Settings.Placeholders;
 import ru.rulhot.rVisualBoards.model.TopDefinition;
@@ -19,6 +22,7 @@ import ru.rulhot.rVisualBoards.util.SchedulerUtil;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
 
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -28,6 +32,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+
+import static ru.rulhot.rVisualBoards.hook.PlaceholderApiHook.resolve;
+import static java.util.concurrent.CompletableFuture.completedFuture;
 
 @RequiredArgsConstructor
 public final class LeaderboardService {
@@ -59,22 +66,37 @@ public final class LeaderboardService {
         Set<String> boards = new HashSet<>();
         Set<Key> defaults = new HashSet<>();
         Map<String, Placeholders> placeholders = new HashMap<>();
+        Map<String, Set<String>> rowFields = new HashMap<>();
         for (TopDefinition top : tops) {
             boards.add(top.board());
             defaults.add(new Key(top.board(), top.defaultPeriod()));
             if (!top.placeholders().isEmpty()) {
                 placeholders.put(top.board(), settings.advanced().placeholders().with(top.placeholders()));
             }
+            if (!top.rowFields().isEmpty()) {
+                rowFields.computeIfAbsent(top.board(), ignored -> new HashSet<>()).addAll(top.rowFields().values());
+            }
         }
         long activeMillis = Math.max(MIN_ACTIVE_MILLIS,
                 settings.updateIntervalSeconds() * MILLIS_PER_SECOND * ACTIVE_INTERVALS);
-        source = new Source(settings.advanced().placeholders(), Map.copyOf(placeholders), Set.copyOf(boards),
-                Set.copyOf(defaults), places, activeMillis);
+        PunishmentHook provider = settings.nicknames().punishmentsEnabled()
+                ? PunishmentHook.find(Bukkit.getPluginManager()) : null;
+        PunishmentLookup punishments = settings.nicknames().punishmentsEnabled()
+                ? new PunishmentLookup(scheduler::runAsync, provider == null
+                ? ignored -> completedFuture(PunishmentStatus.NONE) : provider::lookup) : null;
+        Runnable unsubscribe = provider == null ? null : subscribe(provider, punishments);
+        rowFields.replaceAll((board, templates) -> Set.copyOf(templates));
+        source = new Source(settings.advanced().placeholders(), Map.copyOf(placeholders), Map.copyOf(rowFields), Set.copyOf(boards),
+                Set.copyOf(defaults), places, activeMillis, punishments, unsubscribe);
         task = scheduler.runAsyncTimer(this::refresh, FIRST_REFRESH_DELAY_TICKS, settings.updateIntervalTicks());
     }
 
     public void stop() {
+        Source previous = source;
         source = null;
+        if (previous != null && previous.punishments() != null) {
+            previous.punishments().close();
+        }
         SchedulerUtil.Task current = task;
         task = null;
         if (current != null) {
@@ -84,6 +106,22 @@ public final class LeaderboardService {
         standings.clear();
         demands.clear();
         requested.clear();
+        if (previous != null && previous.unsubscribe() != null) {
+            try {
+                previous.unsubscribe().run();
+            } catch (RuntimeException | LinkageError error) {
+                Logger.warn("Не удалось отписаться от обновлений банов: " + error.getMessage());
+            }
+        }
+    }
+
+    private static @Nullable Runnable subscribe(PunishmentHook provider, PunishmentLookup lookup) {
+        try {
+            return provider.onBanChange(lookup::invalidate);
+        } catch (RuntimeException | LinkageError error) {
+            Logger.warn("Не удалось подписаться на обновления банов: " + error.getMessage());
+            return null;
+        }
     }
 
     public @Nullable LeaderboardSnapshot snapshot(@NotNull String board, @NotNull Period period) {
@@ -154,6 +192,35 @@ public final class LeaderboardService {
         if (current == null) {
             return;
         }
+        PunishmentLookup lookup = current.punishments();
+        if (lookup == null) {
+            refresh(current);
+            return;
+        }
+        scheduler.runGlobal(() -> {
+            if (source != current) return;
+            lookup.serverBans(serverBans());
+            scheduler.runAsync(() -> refresh(current));
+        });
+    }
+
+    private static Set<UUID> serverBans() {
+        ProfileBanList bans = Bukkit.getBanList(BanListType.PROFILE);
+        Set<UUID> ids = new HashSet<>();
+        Date now = new Date();
+        for (var entry : bans.getEntries()) {
+            Date expiration = entry.getExpiration();
+            if ((expiration == null || expiration.after(now))
+                    && entry.getBanTarget() instanceof PlayerProfile profile && profile.getId() != null) {
+                ids.add(profile.getId());
+            }
+        }
+        return ids;
+    }
+
+    private void refresh(@NotNull Source current) {
+        if (source != current) return;
+        if (current.punishments() != null) current.punishments().prune();
         for (Key key : current.defaults()) {
             refreshIfIdle(current, key);
         }
@@ -209,6 +276,7 @@ public final class LeaderboardService {
 
     private void refreshBoard(@NotNull Source current, @NotNull Key key) {
         Placeholders placeholders = current.placeholders(key);
+        Set<String> rowFields = current.rowFields().getOrDefault(key.id(), Set.of());
         List<Entry> entries = new ArrayList<>();
         boolean complete = false;
         for (int place = 1; place <= current.places(); place++) {
@@ -221,7 +289,11 @@ public final class LeaderboardService {
             String prefix = placeholders.prefix().isBlank()
                     ? ""
                     : resolve(null, fill(placeholders.prefix(), key, place));
-            entries.add(new Entry(place, isUnresolved(prefix) ? "" : prefix, name, value));
+            PunishmentStatus punishment = current.punishments() == null || placeholders.uuid().isBlank()
+                    ? PunishmentStatus.NONE
+                    : current.punishments().status(resolve(null, fill(placeholders.uuid(), key, place)).trim());
+            entries.add(new Entry(place, isUnresolved(prefix) ? "" : prefix, name, value, punishment,
+                    resolveRowFields(rowFields, key, place)));
         }
         if (source != current) {
             return;
@@ -239,9 +311,24 @@ public final class LeaderboardService {
         Logger.debug("Обновлён борд " + key.id() + " за период " + key.period().key());
     }
 
+    private Map<String, String> resolveRowFields(Set<String> templates, Key key, int place) {
+        if (templates.isEmpty()) return Map.of();
+        Map<String, String> values = new HashMap<>();
+        for (String template : templates) {
+            String placeholder = fill(template, key, place);
+            String value = resolve(null, placeholder);
+            if (!value.equals(placeholder) || !isUnresolved(placeholder)) values.put(template, value);
+        }
+        return values;
+    }
+
     private void loadStanding(@NotNull Source current, @NotNull Player player, @NotNull Key key) {
         UUID viewerId = player.getUniqueId();
         Standing standing = readStanding(current, player, key);
+        if (current.punishments() != null) {
+            standing = new Standing(standing.position(), standing.value(), standing.ranked(),
+                    current.punishments().status(viewerId));
+        }
         Map<Key, Standing> entries = standings.computeIfAbsent(viewerId, id -> new ConcurrentHashMap<>());
         entries.put(key, standing);
         if (source != current || !player.isOnline()) {
@@ -296,23 +383,16 @@ public final class LeaderboardService {
                 .replace(PLACE_TOKEN, String.valueOf(place));
     }
 
-    private @NotNull String resolve(@Nullable OfflinePlayer player, @NotNull String text) {
-        try {
-            String result = PlaceholderAPI.setPlaceholders(player, text);
-            return result == null ? "" : result;
-        } catch (RuntimeException exception) {
-            Logger.debug("Ошибка PlaceholderAPI для '" + text + "': " + exception.getMessage());
-            return "";
-        }
-    }
-
     private record Source(
             @NotNull Placeholders placeholders,
             @NotNull Map<String, Placeholders> overrides,
+            @NotNull Map<String, Set<String>> rowFields,
             @NotNull Set<String> boards,
             @NotNull Set<Key> defaults,
             int places,
-            long activeMillis
+            long activeMillis,
+            @Nullable PunishmentLookup punishments,
+            @Nullable Runnable unsubscribe
     ) {
 
         @NotNull Placeholders placeholders(@NotNull Key key) {

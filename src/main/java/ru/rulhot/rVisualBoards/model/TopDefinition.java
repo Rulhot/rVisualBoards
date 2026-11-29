@@ -19,6 +19,7 @@ public record TopDefinition(
         @Nullable Color buttonColor,
         @NotNull Map<FormatKey, String> formats,
         @NotNull Map<String, String> placeholders,
+        @NotNull Map<String, String> rowFields,
         @NotNull Map<Period, String> periodNames,
         @NotNull List<String> rowClick,
         @Nullable Sound switchSound
@@ -26,6 +27,7 @@ public record TopDefinition(
 
     public static final @NotNull String FORMATS = "formats";
     public static final @NotNull String PLACEHOLDERS = "placeholders";
+    public static final @NotNull String ROW_FIELDS = "row-fields";
     public static final @NotNull String TOPS = "tops";
     public static final @NotNull String BOARD = "board";
     public static final @NotNull String PERIODS = "periods";
@@ -43,6 +45,7 @@ public record TopDefinition(
         periods = periods.isEmpty() ? DEFAULT_PERIODS : List.copyOf(new LinkedHashSet<>(periods));
         formats = Map.copyOf(formats);
         placeholders = Map.copyOf(placeholders);
+        rowFields = Map.copyOf(rowFields);
         periodNames = Map.copyOf(periodNames);
         rowClick = List.copyOf(rowClick);
     }
