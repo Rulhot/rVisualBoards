@@ -44,12 +44,10 @@ import java.util.List;
 public final class RVisualBoards extends JavaPlugin {
 
     private static final int BSTATS_ID = 34351;
-    private static final List<Permission> PERMISSIONS = List.of(
-            new Permission(BoardCommand.ADMIN_PERMISSION, PermissionDefault.OP));
-
     private @Nullable ReloadService reloadService;
     private @Nullable Metrics metrics;
     private @Nullable PacketListenerCommon clickListener;
+    private @Nullable Permission adminPermission;
 
     @Override
     public void onEnable() {
@@ -66,13 +64,11 @@ public final class RVisualBoards extends JavaPlugin {
         LeaderboardService leaderboards = new LeaderboardService(scheduler);
         HologramManager holograms = new HologramManager(this, scheduler, keys, config, tops, leaderboards, boards);
         BoardService boardService = new BoardService(config, boards, holograms);
-        ReloadService reloads = new ReloadService(scheduler, config, tops, boards, leaderboards, holograms);
-        reloadService = reloads;
+        reloadService = new ReloadService(scheduler, config, tops, boards, leaderboards, holograms);
 
-        for (Permission permission : PERMISSIONS) {
-            if (pluginManager.getPermission(permission.getName()) == null) {
-                pluginManager.addPermission(permission);
-            }
+        if (pluginManager.getPermission(BoardCommand.ADMIN_PERMISSION) == null) {
+            adminPermission = new Permission(BoardCommand.ADMIN_PERMISSION, PermissionDefault.OP);
+            pluginManager.addPermission(adminPermission);
         }
         clickListener = PacketEvents.getAPI().getEventManager()
                 .registerListener(new HologramClickListener(holograms, scheduler));
@@ -89,7 +85,7 @@ public final class RVisualBoards extends JavaPlugin {
                 new RemoveSubCommand(config, boardService),
                 new EditSubCommand(config, boardService, tops, scheduler),
                 new ListSubCommand(config, boardService),
-                new ReloadSubCommand(config, reloads, scheduler)));
+                new ReloadSubCommand(config, reloadService, scheduler)));
         ConfigManager.Startup startup = config.readStartup();
         var commandManager = PaperCommandManager.builder()
                 .executionCoordinator(ExecutionCoordinator.simpleCoordinator())
@@ -102,28 +98,30 @@ public final class RVisualBoards extends JavaPlugin {
         if (startup.updateCheck()) {
             new UpdateChecker(getPluginMeta().getVersion()).check();
         }
-        reloads.start();
+        reloadService.start();
     }
 
     @Override
     public void onDisable() {
         MessageUtil.setMiniPlaceholders(null);
         MessageUtil.setGlyphs(null);
-        PacketListenerCommon currentClicks = clickListener;
-        clickListener = null;
-        if (currentClicks != null) {
-            PacketEvents.getAPI().getEventManager().unregisterListener(currentClicks);
+        if (clickListener != null) {
+            PacketEvents.getAPI().getEventManager().unregisterListener(clickListener);
+            clickListener = null;
         }
-        Metrics currentMetrics = metrics;
-        metrics = null;
-        if (currentMetrics != null) {
-            currentMetrics.shutdown();
+        if (metrics != null) {
+            metrics.shutdown();
+            metrics = null;
         }
-        ReloadService current = reloadService;
-        reloadService = null;
-        if (current != null) {
-            current.shutdown();
+        if (reloadService != null) {
+            reloadService.shutdown();
+            reloadService = null;
         }
-        PERMISSIONS.forEach(permission -> getServer().getPluginManager().removePermission(permission));
+        PluginManager plugins = getServer().getPluginManager();
+        if (adminPermission != null && plugins.getPermission(adminPermission.getName()) == adminPermission) {
+            plugins.removePermission(adminPermission);
+        }
+        adminPermission = null;
     }
+
 }

@@ -46,6 +46,7 @@ public final class ConfigManager {
     private static final @NotNull Pattern HEX_TAG = Pattern.compile("</?#[0-9a-fA-F]{6}>");
     private static final @NotNull Map<String, String> CONSOLE_SYMBOLS = Map.of("»", ">", "•", "*");
     private static final @NotNull Set<String> PRESERVED_SETTINGS = Set.of(Advanced.CHAR_WIDTHS);
+    private static final @NotNull FontMetrics DEFAULT_FONT_METRICS = new FontMetrics(Map.of());
     private static final @NotNull String LINE_BREAK = "\n";
     private static final @NotNull Map<String, String> RENAMED_MESSAGES = Map.of(
             "general.help", "help",
@@ -57,9 +58,8 @@ public final class ConfigManager {
 
     private final @NotNull JavaPlugin plugin;
 
-    private volatile @Nullable Settings settings;
-    private volatile @NotNull FontMetrics fontMetrics = new FontMetrics(Map.of());
-    private volatile @NotNull Messages messages = Messages.EMPTY;
+    private volatile @Nullable Snapshot snapshot;
+    private volatile @NotNull Messages startupMessages = Messages.EMPTY;
     private volatile @NotNull String command = Settings.Command.DEFAULT_NAME;
 
     public @Nullable Snapshot read() {
@@ -74,17 +74,17 @@ public final class ConfigManager {
     }
 
     public void apply(@NotNull Snapshot snapshot) {
-        messages = snapshot.messages();
-        fontMetrics = snapshot.fontMetrics();
-        settings = snapshot.settings();
+        this.snapshot = snapshot;
     }
 
     public @Nullable Settings settings() {
-        return settings;
+        Snapshot current = snapshot;
+        return current == null ? null : current.settings();
     }
 
     public @NotNull FontMetrics fontMetrics() {
-        return fontMetrics;
+        Snapshot current = snapshot;
+        return current == null ? DEFAULT_FONT_METRICS : current.fontMetrics();
     }
 
     static Map<Key, Font> readFontPacks(Path folder) {
@@ -111,7 +111,11 @@ public final class ConfigManager {
     }
 
     public @NotNull Startup readStartup() {
-        ConfigFile file = ConfigFile.load(plugin, Settings.FILE, PRESERVED_SETTINGS, Settings.RENAMED);
+        String bundledMessages = ConfigFile.bundled(plugin, MESSAGES_FILE);
+        ConfigFile defaults = bundledMessages == null ? null : ConfigFile.parse(bundledMessages, MESSAGES_FILE);
+        if (defaults != null) startupMessages = parseMessages(defaults);
+        Path path = plugin.getDataFolder().toPath().resolve(Settings.FILE);
+        ConfigFile file = Files.notExists(path) ? null : ConfigFile.read(path, Settings.FILE, Settings.RENAMED);
         if (file == null) {
             return new Startup(Settings.Command.DEFAULT, Settings.DEFAULT_METRICS, Settings.DEFAULT_UPDATE_CHECK);
         }
@@ -122,7 +126,7 @@ public final class ConfigManager {
     }
 
     public @NotNull Component message(@NotNull String key, @NotNull Map<String, ?> placeholders) {
-        Messages current = messages;
+        Messages current = messages();
         return MessageUtil.parseText(raw(current, key).replace(PREFIX_TOKEN, current.prefix()), placeholders);
     }
 
@@ -131,7 +135,7 @@ public final class ConfigManager {
     }
 
     public void send(@NotNull Audience audience, @NotNull String key, @NotNull Map<String, ?> placeholders) {
-        Messages current = messages;
+        Messages current = messages();
         String raw = raw(current, key);
         if (raw.isEmpty()) {
             return;
@@ -149,6 +153,11 @@ public final class ConfigManager {
 
     private @NotNull String raw(@NotNull Messages current, @NotNull String key) {
         return current.raw(key).replace(COMMAND_TOKEN, command);
+    }
+
+    private @NotNull Messages messages() {
+        Snapshot current = snapshot;
+        return current == null ? startupMessages : current.messages();
     }
 
     static @NotNull Settings parseSettings(@NotNull ConfigFile file) {

@@ -1,5 +1,7 @@
 package ru.rulhot.rVisualBoards.hologram;
 
+import ru.rulhot.rVisualBoards.util.PlayerHeads;
+
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.flattener.ComponentFlattener;
@@ -16,6 +18,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 public final class FontMetrics {
+    private static final char OBJECT_GLYPH = '\u0001';
+    private static final ComponentFlattener FLATTENER = flattener();
 
     private static final int DEFAULT_ADVANCE = 6;
     private static final Key DEFAULT_FONT = Key.key("minecraft", "default");
@@ -49,8 +53,14 @@ public final class FontMetrics {
 
     private TextBounds count(Component component, boolean measureHeight) {
         TextCounter counter = new TextCounter(measureHeight);
-        ComponentFlattener.basic().flatten(component, counter);
+        FLATTENER.flatten(component, counter);
         return counter.bounds();
+    }
+
+    private static ComponentFlattener flattener() {
+        var type = PlayerHeads.objectType();
+        if (type == null) return ComponentFlattener.basic();
+        return ComponentFlattener.basic().toBuilder().mapper(type, component -> String.valueOf(OBJECT_GLYPH)).build();
     }
 
     record TextBounds(int width, double bottom, double top) {
@@ -136,6 +146,12 @@ public final class FontMetrics {
                     widest = Math.max(widest, line);
                     line = 0;
                     lineOffset += BoardGeometry.LINE_PIXELS;
+                } else if (c == OBJECT_GLYPH) {
+                    line += 9;
+                    if (measureHeight) {
+                        top = Math.max(top, 10 - lineOffset);
+                        bottom = Math.min(bottom, 2 - lineOffset);
+                    }
                 } else {
                     line += advance(c, widths) + extra;
                     if (measureHeight && !Character.isWhitespace(c)) {

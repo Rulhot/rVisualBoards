@@ -75,7 +75,7 @@ public final class Metrics {
                         enabled,
                         this::appendPlatformData,
                         this::appendServiceData,
-                        null,
+                        task -> Bukkit.getGlobalRegionScheduler().execute(plugin, task),
                         plugin::isEnabled,
                         Logger::error,
                         Logger::info,
@@ -198,7 +198,7 @@ public final class Metrics {
         }
 
         public void shutdown() {
-            scheduler.shutdown();
+            scheduler.shutdownNow();
         }
 
         private void startSubmitting() {

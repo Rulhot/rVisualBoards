@@ -1,35 +1,32 @@
 package ru.rulhot.rVisualBoards.storage;
 
-import lombok.RequiredArgsConstructor;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import ru.rulhot.rVisualBoards.manager.ConfigFile;
 import ru.rulhot.rVisualBoards.model.PlacedBoard;
 import ru.rulhot.rVisualBoards.util.SchedulerUtil;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
-@RequiredArgsConstructor
 public final class BoardRepository {
 
     private static final @NotNull String FILE = "data/boards.yml";
-    private static final @NotNull String TEMPORARY_SUFFIX = ".tmp";
     private static final @NotNull String ROOT = "boards";
     private static final @NotNull String TYPE = "type";
     private static final @NotNull String WORLD = "world";
@@ -41,29 +38,58 @@ public final class BoardRepository {
     private static final @NotNull String DEFAULT_TOP = "default-top";
     private static final @NotNull String HIDDEN = "hidden";
 
-    private final @NotNull JavaPlugin plugin;
-    private final @NotNull SchedulerUtil scheduler;
-
-    private final @NotNull Map<String, PlacedBoard> boards = new ConcurrentHashMap<>();
+    private final @NotNull Path path;
+    private final @NotNull Consumer<Runnable> async;
     private final @NotNull Object fileLock = new Object();
+    private final @NotNull Object stateLock = new Object();
 
-    private volatile boolean loaded;
-    private volatile boolean dirty;
+    private volatile @NotNull Map<String, PlacedBoard> boards = new ConcurrentHashMap<>();
+    private long revision;
+    private boolean loaded;
+    private boolean dirty;
+
+    public BoardRepository(@NotNull JavaPlugin plugin, @NotNull SchedulerUtil scheduler) {
+        this(plugin.getDataFolder().toPath().resolve(FILE), scheduler::runAsync);
+    }
+
+    BoardRepository(@NotNull Path path, @NotNull Consumer<Runnable> async) {
+        this.path = path;
+        this.async = async;
+    }
 
     public boolean load() {
+        Snapshot snapshot = readSnapshot();
+        return snapshot != null && apply(snapshot);
+    }
+
+    public @Nullable Snapshot readSnapshot() {
         synchronized (fileLock) {
-            if (dirty) {
-                write();
-                if (dirty) return false;
+            flush();
+            long readRevision;
+            Map<String, PlacedBoard> current;
+            synchronized (stateLock) {
+                if (dirty) return null;
+                readRevision = revision;
+                current = boards;
             }
-            File file = file();
-            if (file.exists()) {
-                YamlConfiguration yaml = read(file);
-                if (yaml == null) {
-                    return false;
-                }
-                readInto(yaml.getConfigurationSection(ROOT));
+            if (Files.notExists(path)) return new Snapshot(readRevision, current);
+            YamlConfiguration yaml = read(path.toFile());
+            if (yaml == null) return null;
+            ConfigurationSection root = yaml.getConfigurationSection(ROOT);
+            if (root == null && !yaml.getKeys(false).isEmpty()) {
+                Logger.error("В " + FILE + " ожидается секция " + ROOT);
+                return null;
             }
+            Map<String, PlacedBoard> parsed = parse(root);
+            return parsed == null ? null : new Snapshot(readRevision, parsed);
+        }
+    }
+
+    public boolean apply(@NotNull Snapshot snapshot) {
+        synchronized (stateLock) {
+            if (snapshot.revision() != revision || dirty) return false;
+            boards = new ConcurrentHashMap<>(snapshot.boards());
+            revision++;
             loaded = true;
             return true;
         }
@@ -98,45 +124,40 @@ public final class BoardRepository {
     }
 
     public boolean insert(@NotNull PlacedBoard board) {
-        if (boards.putIfAbsent(board.id(), board) != null) {
-            return false;
+        synchronized (stateLock) {
+            if (boards.putIfAbsent(board.id(), board) != null) return false;
+            changed();
         }
-        saveAsync();
+        async.accept(this::flush);
         return true;
     }
 
     public boolean replace(@NotNull PlacedBoard current, @NotNull PlacedBoard edited) {
-        if (!boards.replace(current.id(), current, edited)) {
-            return false;
+        synchronized (stateLock) {
+            if (!boards.replace(current.id(), current, edited)) return false;
+            changed();
         }
-        saveAsync();
+        async.accept(this::flush);
         return true;
     }
 
     public @Nullable PlacedBoard delete(@NotNull String id) {
-        PlacedBoard removed = boards.remove(id);
-        if (removed != null) {
-            saveAsync();
+        PlacedBoard removed;
+        synchronized (stateLock) {
+            removed = boards.remove(id);
+            if (removed == null) return null;
+            changed();
         }
+        async.accept(this::flush);
         return removed;
     }
 
-    public void flush() {
-        write();
-    }
-
-    private void saveAsync() {
+    private void changed() {
+        revision++;
         dirty = true;
-        scheduler.runAsync(this::write);
     }
 
-    private void readInto(@Nullable ConfigurationSection root) {
-        Map<String, PlacedBoard> read = parse(root);
-        boards.keySet().retainAll(read.keySet());
-        boards.putAll(read);
-    }
-
-    private static @NotNull Map<String, PlacedBoard> parse(@Nullable ConfigurationSection root) {
+    private static @Nullable Map<String, PlacedBoard> parse(@Nullable ConfigurationSection root) {
         Map<String, PlacedBoard> read = new HashMap<>();
         if (root == null) {
             return read;
@@ -146,10 +167,14 @@ public final class BoardRepository {
             ConfigurationSection section = root.getConfigurationSection(rawId);
             String world = section == null ? null : section.getString(WORLD);
             if (!PlacedBoard.isValidId(id) || section == null || world == null || world.isBlank()) {
-                Logger.warn("[" + FILE + "] табло '" + rawId + "' повреждено (неверный ID или нет мира), пропускаю");
-                continue;
+                Logger.error("[" + FILE + "] табло '" + rawId + "' повреждено: неверный ID или нет мира");
+                return null;
             }
             String defaultTop = section.getString(DEFAULT_TOP);
+            if (read.containsKey(id)) {
+                Logger.error("[" + FILE + "] повторяющийся ID табло: " + id);
+                return null;
+            }
             read.put(id, new PlacedBoard(
                     id,
                     section.getString(TYPE, "").toLowerCase(Locale.ROOT),
@@ -175,15 +200,18 @@ public final class BoardRepository {
         return PlacedBoard.DEFAULT_SCALE;
     }
 
-    private void write() {
+    public void flush() {
         synchronized (fileLock) {
-            if (!loaded || !dirty) {
-                return;
+            List<PlacedBoard> saving;
+            synchronized (stateLock) {
+                if (!loaded || !dirty) return;
+                saving = new ArrayList<>(boards.values());
+                dirty = false;
             }
-            dirty = false;
+            saving.sort(Comparator.comparing(PlacedBoard::id));
             YamlConfiguration yaml = new YamlConfiguration();
             ConfigurationSection root = yaml.createSection(ROOT);
-            for (PlacedBoard board : all()) {
+            for (PlacedBoard board : saving) {
                 ConfigurationSection section = root.createSection(board.id());
                 section.set(TYPE, board.type());
                 section.set(WORLD, board.world());
@@ -195,30 +223,20 @@ public final class BoardRepository {
                 section.set(DEFAULT_TOP, board.defaultTop());
                 section.set(HIDDEN, board.hidden() ? true : null);
             }
-            File file = file();
-            File parent = file.getParentFile();
-            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-                dirty = true;
-                Logger.error("Не удалось создать папку " + parent.getPath());
-                return;
-            }
-            Path target = file.toPath();
-            Path temporary = target.resolveSibling(target.getFileName() + TEMPORARY_SUFFIX);
             try {
-                Files.writeString(temporary, yaml.saveToString(), StandardCharsets.UTF_8);
-                try {
-                    Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (AtomicMoveNotSupportedException exception) {
-                    Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-                }
+                ConfigFile.writeAtomically(path, yaml.saveToString());
             } catch (IOException exception) {
-                dirty = true;
+                synchronized (stateLock) {
+                    dirty = true;
+                }
                 Logger.error("Не удалось сохранить " + FILE, exception);
             }
         }
     }
 
-    private @NotNull File file() {
-        return new File(plugin.getDataFolder(), FILE);
+    public record Snapshot(long revision, @NotNull Map<String, PlacedBoard> boards) {
+        public Snapshot {
+            boards = Map.copyOf(boards);
+        }
     }
 }

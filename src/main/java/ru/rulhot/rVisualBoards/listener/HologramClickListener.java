@@ -42,9 +42,7 @@ public final class HologramClickListener extends PacketListenerAbstract {
         if (viewerId == null || !viewerId.equals(target.viewerId()) || pressed == null) {
             return;
         }
-        if (pressed == MouseKey.RIGHT) {
-            holograms.markInteract(viewerId);
-        }
+        holograms.markInteract(viewerId);
         Player player = Bukkit.getPlayer(viewerId);
         if (player == null) {
             return;

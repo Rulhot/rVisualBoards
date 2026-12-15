@@ -11,11 +11,13 @@ import ru.rulhot.rVisualBoards.model.Settings;
 import ru.rulhot.rVisualBoards.model.TopDefinition;
 import ru.rulhot.rVisualBoards.storage.BoardRepository;
 import ru.rulhot.rVisualBoards.util.SchedulerUtil;
+import ru.rulhot.rVisualBoards.util.PlayerHeads;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 @RequiredArgsConstructor
 public final class ReloadService {
@@ -31,7 +33,7 @@ public final class ReloadService {
     private volatile boolean shutdown;
 
     public void start() {
-        load().thenAccept(result -> {
+        reload().thenAccept(result -> {
             switch (result) {
                 case Result.Success(int boards, int types) ->
                         Logger.info("Табло загружено: " + boards + ", видов: " + types);
@@ -43,18 +45,15 @@ public final class ReloadService {
         });
     }
 
-    public @NotNull CompletableFuture<Result> reload() {
-        return load();
-    }
-
-    public void shutdown() {
+    public synchronized void shutdown() {
         shutdown = true;
         holograms.shutdown();
         leaderboards.stop();
         boards.flush();
     }
 
-    private @NotNull CompletableFuture<Result> load() {
+    public @NotNull CompletableFuture<Result> reload() {
+        if (shutdown) return CompletableFuture.completedFuture(new Result.Failed());
         if (!reloading.compareAndSet(false, true)) {
             return CompletableFuture.completedFuture(new Result.Busy());
         }
@@ -80,22 +79,20 @@ public final class ReloadService {
 
     private @Nullable Loaded read() {
         try {
-            if (!boards.load()) {
-                return null;
-            }
             ConfigManager.Snapshot snapshot = config.read();
             List<BoardType> types = tops.read();
             if (snapshot == null || types == null) {
                 return null;
             }
-            return new Loaded(snapshot, types);
+            BoardRepository.Snapshot stored = boards.readSnapshot();
+            return stored == null ? null : new Loaded(snapshot, types, stored);
         } catch (RuntimeException exception) {
             Logger.error("Не удалось загрузить конфигурацию, оставляю прежнюю", exception);
             return null;
         }
     }
 
-    private @NotNull Result apply(@NotNull Loaded loaded) {
+    private synchronized @NotNull Result apply(@NotNull Loaded loaded) {
         if (shutdown) {
             return new Result.Failed();
         }
@@ -107,15 +104,32 @@ public final class ReloadService {
                         : settings.scroll().loadedPlaces(type.layout().table().rows()))
                 .max()
                 .orElse(0);
+        if (!boards.apply(loaded.boards())) {
+            Logger.warn("Табло изменились во время чтения файлов. Повтори перезагрузку");
+            return new Result.Failed();
+        }
         holograms.stop();
         leaderboards.stop();
         config.apply(loaded.config());
         tops.apply(loaded.types());
         Logger.setDebugEnabled(settings.debug());
-        leaderboards.start(settings, allTops, places);
+        var headBoards = loaded.types().stream()
+                .flatMap(type -> type.tops().stream().filter(top -> showsHeads(type, top)))
+                .map(TopDefinition::board).collect(Collectors.toUnmodifiableSet());
+        leaderboards.start(settings, allTops, places, headBoards);
         holograms.start();
         Logger.debug("Конфигурация применена: boards=" + holograms.size() + ", types=" + loaded.types().size());
         return new Result.Success(holograms.size(), loaded.types().size());
+    }
+
+    private static boolean showsHeads(@NotNull BoardType type, @NotNull TopDefinition top) {
+        var columns = type.layout().columns().ordered();
+        if (columns.getFirst().content() != null) {
+            return columns.stream().anyMatch(column -> column.content().text().contains(PlayerHeads.TAG));
+        }
+        return top.format(TopDefinition.FormatKey.ROW_PLACE).contains(PlayerHeads.TAG)
+                || top.format(TopDefinition.FormatKey.ROW_NAME).contains(PlayerHeads.TAG)
+                || top.format(TopDefinition.FormatKey.ROW_VALUE).contains(PlayerHeads.TAG);
     }
 
     private void finish(@NotNull CompletableFuture<Result> future, @NotNull Result result) {
@@ -135,6 +149,7 @@ public final class ReloadService {
         }
     }
 
-    private record Loaded(@NotNull ConfigManager.Snapshot config, @NotNull List<BoardType> types) {
+    private record Loaded(@NotNull ConfigManager.Snapshot config, @NotNull List<BoardType> types,
+                          @NotNull BoardRepository.Snapshot boards) {
     }
 }

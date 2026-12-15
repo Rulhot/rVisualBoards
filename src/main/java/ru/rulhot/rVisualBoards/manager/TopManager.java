@@ -303,7 +303,8 @@ public final class TopManager {
                 height(file, Buttons.ARROW_WIDTH, Buttons.DEFAULT_ARROW_WIDTH),
                 file.enumValue(Buttons.SIDE, Buttons.Side.class, Buttons.DEFAULT_SIDE),
                 file.decimal(Buttons.SIDE_WIDTH, Buttons.DEFAULT_SIDE_WIDTH, Buttons.MIN_SIDE_WIDTH,
-                        Buttons.MAX_SIDE_WIDTH));
+                        Buttons.MAX_SIDE_WIDTH),
+                file.integer(Buttons.AUTO_SWITCH, 0, 0, 3600));
     }
 
     private static @NotNull Tabs parseTabs(@NotNull ConfigFile file) {

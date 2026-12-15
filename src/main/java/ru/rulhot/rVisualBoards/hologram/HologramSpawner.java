@@ -13,12 +13,14 @@ import ru.rulhot.rVisualBoards.hologram.HologramView.Group;
 import ru.rulhot.rVisualBoards.hologram.HologramView.GroupKind;
 import ru.rulhot.rVisualBoards.model.BoardLayout;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Column;
+import ru.rulhot.rVisualBoards.model.TopDefinition;
 import ru.rulhot.rVisualBoards.model.TopDefinition.Period;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 final class HologramSpawner {
 
@@ -44,8 +46,10 @@ final class HologramSpawner {
     private final @NotNull BoardLayout.Textures textures;
     private final @NotNull List<List<TexturePanel.Sprite>> cellSprites;
     private final @Nullable BoardGeometry.Box summary;
+    private final boolean separateSummaryText;
 
-    HologramSpawner(@NotNull HologramContext context, @NotNull String boardId, @NotNull BoardGeometry geometry) {
+    HologramSpawner(@NotNull HologramContext context, @NotNull String boardId, @NotNull BoardGeometry geometry,
+                    @NotNull List<TopDefinition> tops) {
         this.context = context;
         this.boardId = boardId;
         this.geometry = geometry;
@@ -60,6 +64,7 @@ final class HologramSpawner {
         this.textures = context.layout().textures();
         this.cellSprites = columns.stream().map(column -> spriteSet(column.id())).toList();
         this.summary = geometry.summary(context.layout());
+        this.separateSummaryText = summary != null && tops.stream().anyMatch(HologramRenderer::hasSizedSummary);
     }
 
     @NotNull HologramView spawnView(@NotNull User viewer, @NotNull BoardFrame frame, @NotNull UUID viewerId, @NotNull String topId,
@@ -148,6 +153,11 @@ final class HologramSpawner {
                         summary.width(), summary.height(), colors.personalRow(), "personal-row");
                 standing = List.of(new Cell(text(viewer, frame, summary.x(), summary.bottom(), textDepth,
                         table.textScale(), TextDisplay.TextAlignment.CENTER), null));
+                if (separateSummaryText) {
+                    footerText = text(viewer, frame, 0D, summary.bottom(), textDepth, table.textScale(),
+                            TextDisplay.TextAlignment.CENTER);
+                    standingParts.add(footerText);
+                }
             } else if (context.layout().paged() || sprite(textures.get("personal-row")) != null) {
                 addSkinnedPanel(viewer, frame, standingParts, 0, geometry.standingBottom() - spacing.gap(), 0,
                         table.width(), geometry.line() + 2 * spacing.gap(), colors.personalRow(), "personal-row");
@@ -165,47 +175,34 @@ final class HologramSpawner {
                 spawnButtons(viewer, frame), groups, spawnHitboxes(viewer, frame, viewerId), context.hitboxes());
     }
 
-    private @NotNull List<PacketHitbox> spawnHitboxes(@NotNull User viewer, @NotNull BoardFrame frame,
-                                                      @NotNull UUID viewerId) {
-        List<PacketHitbox> hitboxes = new ArrayList<>();
+    private int @NotNull [] spawnHitboxes(@NotNull User viewer, @NotNull BoardFrame frame, @NotNull UUID viewerId) {
+        var hitboxes = IntStream.builder();
         for (int index = 0; index < geometry.boxCount(); index++) {
             BoardGeometry.Box box = geometry.box(index);
-            ButtonAction action = actionAt(index);
+            ButtonAction action = geometry.actionAt(index, context.layout().paged());
             if (action instanceof ButtonAction.Navigation nav && nav.isLabel()) continue;
             hitboxes.add(hitbox(viewer, frame, viewerId, box, action));
         }
         for (BoardGeometry.Box box : geometry.tableBoxes()) {
             hitboxes.add(hitbox(viewer, frame, viewerId, box, ButtonAction.Table.NEXT_PERIOD));
         }
-        return hitboxes;
+        return hitboxes.build().toArray();
     }
 
-    private @NotNull PacketHitbox hitbox(@NotNull User viewer, @NotNull BoardFrame frame, @NotNull UUID viewerId,
-                                         @NotNull BoardGeometry.Box box, @NotNull ButtonAction action) {
-        PacketHitbox hitbox = new PacketHitbox(viewer, frame.point(box.x(), box.bottom(), 0D),
+    private int hitbox(@NotNull User viewer, @NotNull BoardFrame frame, @NotNull UUID viewerId,
+                       @NotNull BoardGeometry.Box box, @NotNull ButtonAction action) {
+        int id = PacketDisplay.spawnHitbox(viewer, frame.point(box.x(), box.bottom(), 0D),
                 (float) (box.width() * frame.scale()), (float) (box.height() * frame.scale()));
-        context.hitboxes().register(hitbox.entityId(), new HitboxRegistry.Target(boardId, action, viewerId));
-        return hitbox;
+        context.hitboxes().register(id, new HitboxRegistry.Target(boardId, action, viewerId));
+        return id;
     }
 
     private @NotNull List<Button> spawnButtons(@NotNull User viewer, @NotNull BoardFrame frame) {
         List<Button> result = new ArrayList<>();
         for (int index = 0; index < geometry.boxCount(); index++) {
-            result.add(button(viewer, frame, actionAt(index), geometry.box(index)));
+            result.add(button(viewer, frame, geometry.actionAt(index, context.layout().paged()), geometry.box(index)));
         }
         return result;
-    }
-
-    private @NotNull ButtonAction actionAt(int index) {
-        if (context.layout().paged()) return ButtonAction.Navigation.values()[index];
-        if (index < geometry.buttonCount()) {
-            return new ButtonAction.Slot(index);
-        }
-        int arrow = index - geometry.buttonCount();
-        if (arrow < geometry.arrowCount()) {
-            return arrow == 0 ? ButtonAction.Cycle.PREVIOUS : ButtonAction.Cycle.NEXT;
-        }
-        return new ButtonAction.PeriodTab(arrow - geometry.arrowCount());
     }
 
     private @NotNull Button button(@NotNull User viewer, @NotNull BoardFrame frame, @NotNull ButtonAction action,
@@ -224,18 +221,18 @@ final class HologramSpawner {
         HologramPart panel = panel(viewer, frame, box.x(), box.bottom(), spacing.depthStep(), box.width(), box.height(), fill);
         double labelBottom = BoardGeometry.textBottom(box.bottom(), box.height(), scale);
         HologramPart label = text(viewer, frame, box.x(), labelBottom, textDepth(), scale, TextDisplay.TextAlignment.CENTER);
-        return new Button(action, box, List.of(panel), label);
+        return new Button(action, box, panel, label);
     }
 
     private @NotNull List<Cell> cells(@NotNull User viewer, @NotNull BoardFrame frame, double bottom, int slot) {
-        List<Cell> row = new ArrayList<>();
+        List<Cell> row = new ArrayList<>(columns.size());
         for (int index = 0; index < columns.size(); index++) {
             Column column = columns.get(index);
             TexturePanel background = null;
             List<TexturePanel.Sprite> sprites = cellSprites.get(index);
             if (slot > 0 && !sprites.isEmpty()) {
                 BoardGeometry.Box box = geometry.rowCell(column, bottom, spacing.gap());
-                background = texture(viewer, frame, box, 0D, slot <= 3 ? sprites : sprites.subList(0, 1));
+                background = texture(viewer, frame, box, 0D, sprites);
             }
             double depth = background == null ? textDepth() : BoardGeometry.TEXTURE_TEXT_DEPTH;
             row.add(new Cell(text(viewer, frame, column.center(), bottom, depth, table.textScale(), column.align()),
@@ -245,7 +242,12 @@ final class HologramSpawner {
     }
 
     private @NotNull List<HologramPart> parts(@NotNull List<Cell> cells) {
-        return cells.stream().flatMap(cell -> cell.parts().stream()).toList();
+        List<HologramPart> parts = new ArrayList<>(cells.size() * 2);
+        for (Cell cell : cells) {
+            if (cell.background != null) parts.add(cell.background.part());
+            parts.add(cell.part());
+        }
+        return List.copyOf(parts);
     }
 
     private List<TexturePanel.Sprite> spriteSet(String column) {

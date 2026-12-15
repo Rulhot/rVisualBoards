@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 public record Settings(
         int updateIntervalSeconds,
@@ -36,6 +35,8 @@ public record Settings(
     public static final @NotNull String UPDATE_CHECK = "settings.update-check";
 
     public static final @NotNull Map<String, String> RENAMED = Map.ofEntries(
+            Map.entry("nicknames.punishments.bannedаа-format", "nicknames.punishments.banned-format"),
+            Map.entry("resource-pack.file", ""),
             Map.entry("update-interval-seconds", UPDATE_INTERVAL),
             Map.entry("view-radius", VIEW_RADIUS),
             Map.entry("snap-to-grid", SNAP_TO_GRID),
@@ -80,22 +81,20 @@ public record Settings(
         public static final @NotNull String NAME = "command.main";
         public static final @NotNull String ALIASES = "command.aliases";
 
-        private static final @NotNull Pattern LABEL = Pattern.compile("[a-z0-9_-]{1,32}");
-
         public static final @NotNull String DEFAULT_NAME = "rvb";
         public static final @NotNull List<String> DEFAULT_ALIASES = List.of("rvisualboards");
         public static final @NotNull Command DEFAULT = new Command(DEFAULT_NAME, DEFAULT_ALIASES);
 
         public Command {
             name = name.trim().toLowerCase(Locale.ROOT);
-            if (!LABEL.matcher(name).matches()) {
+            if (!PlacedBoard.isValidId(name)) {
                 warn(NAME, "\"" + name + "\" не подходит (латиница, цифры, _ и -), беру " + DEFAULT_NAME);
                 name = DEFAULT_NAME;
             }
             List<String> valid = new ArrayList<>();
             for (String alias : aliases) {
                 String label = alias.trim().toLowerCase(Locale.ROOT);
-                if (!LABEL.matcher(label).matches()) {
+                if (!PlacedBoard.isValidId(label)) {
                     warn(ALIASES, "\"" + alias + "\" не подходит (латиница, цифры, _ и -), пропускаю");
                     continue;
                 }
@@ -205,6 +204,7 @@ public record Settings(
     public record Animation(
             boolean enabled,
             boolean appear,
+            boolean directionalSwitch,
             @NotNull List<AnimationType> types,
             int durationTicks,
             int staggerTicks,
@@ -213,6 +213,8 @@ public record Settings(
 
         public static final @NotNull String ENABLED = "animation.enabled";
         public static final @NotNull String APPEAR = "animation.appear";
+        @Deprecated
+        public static final @NotNull String DIRECTIONAL_SWITCH = "animation.directional-switch";
         public static final @NotNull String TYPES = "animation.types";
         public static final @NotNull String DURATION = "animation.duration-ticks";
         public static final @NotNull String STAGGER = "animation.stagger-ticks";
@@ -220,6 +222,8 @@ public record Settings(
 
         public static final boolean DEFAULT_ENABLED = true;
         public static final boolean DEFAULT_APPEAR = true;
+        @Deprecated
+        public static final boolean DEFAULT_DIRECTIONAL_SWITCH = false;
         public static final @NotNull List<AnimationType> DEFAULT_TYPES = List.of(AnimationType.CASCADE);
         public static final int DEFAULT_DURATION = 6;
         public static final int DEFAULT_STAGGER = 1;
@@ -237,6 +241,11 @@ public record Settings(
             durationTicks = bounded(DURATION, durationTicks, MIN_DURATION, MAX_DURATION, DEFAULT_DURATION);
             staggerTicks = bounded(STAGGER, staggerTicks, MIN_STAGGER, MAX_STAGGER, DEFAULT_STAGGER);
             distance = bounded(DISTANCE, distance, MIN_DISTANCE, MAX_DISTANCE, DEFAULT_DISTANCE);
+        }
+
+        public Animation(boolean enabled, boolean appear, @NotNull List<AnimationType> types,
+                         int durationTicks, int staggerTicks, double distance) {
+            this(enabled, appear, DEFAULT_DIRECTIONAL_SWITCH, types, durationTicks, staggerTicks, distance);
         }
     }
 

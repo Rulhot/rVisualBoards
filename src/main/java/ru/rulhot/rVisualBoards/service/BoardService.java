@@ -62,7 +62,7 @@ public final class BoardService {
         if (removed == null) {
             return new RemoveResult.NotFound();
         }
-        holograms.despawn(id);
+        holograms.despawnDeleted(id);
         return new RemoveResult.Removed(removed);
     }
 

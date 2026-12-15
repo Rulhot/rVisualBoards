@@ -24,7 +24,6 @@ import ru.rulhot.rVisualBoards.util.PlayerCommands;
 import ru.rulhot.rVisualBoards.util.SchedulerUtil;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
 
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,25 +67,24 @@ public final class HologramManager {
     }
 
     public synchronized void stop() {
-        settings = null;
-        for (BoardHologram hologram : holograms.values()) {
-            hologram.stop();
-        }
-        holograms.clear();
-        lastClicks.clear();
-        interacts.clear();
+        stopBoards(false);
     }
 
     public synchronized void shutdown() {
+        stopBoards(true);
+        selections.clear();
+        hitboxes.clear();
+    }
+
+    private void stopBoards(boolean shutdown) {
         settings = null;
         for (BoardHologram hologram : holograms.values()) {
-            hologram.shutdown();
+            if (shutdown) hologram.shutdown();
+            else hologram.stop();
         }
         holograms.clear();
         lastClicks.clear();
         interacts.clear();
-        selections.clear();
-        hitboxes.clear();
     }
 
     public @NotNull HitboxRegistry hitboxes() {
@@ -118,6 +116,10 @@ public final class HologramManager {
         }
     }
 
+    public synchronized void despawnDeleted(@NotNull String id) {
+        if (boards.find(id) == null) despawn(id);
+    }
+
     public synchronized void loadWorld(@NotNull World world) {
         Settings current = settings;
         if (current == null) {
@@ -131,7 +133,7 @@ public final class HologramManager {
     }
 
     public synchronized void unloadWorld(@NotNull World world) {
-        for (BoardHologram hologram : List.copyOf(holograms.values())) {
+        for (BoardHologram hologram : holograms.values()) {
             if (hologram.worldName().equals(world.getName()) && holograms.remove(hologram.id(), hologram)) {
                 hologram.stop();
             }
@@ -142,17 +144,39 @@ public final class HologramManager {
                       @NotNull MouseKey pressed) {
         Settings current = settings;
         BoardHologram hologram = holograms.get(boardId);
-        if (current == null || hologram == null || !hologram.accepts(action, pressed)) {
+        if (current == null || hologram == null || isCoolingDown(player.getUniqueId(), current)) {
             return;
         }
-        if (isCoolingDown(player.getUniqueId(), current)) {
-            return;
+        ButtonAction pointed = hologram.pointedControl(player);
+        if (pointed != null) {
+            press(player, hologram, pointed, pressed, current);
+        } else if (action instanceof ButtonAction.Table) {
+            press(player, hologram, action, pressed, current);
         }
+    }
+
+    private boolean press(@NotNull Player player, @NotNull BoardHologram hologram, @NotNull ButtonAction action,
+                          @NotNull MouseKey pressed, @NotNull Settings current) {
+        if (!hologram.accepts(action, pressed)) return false;
         lastClicks.put(player.getUniqueId(), System.currentTimeMillis());
         BoardHologram.Selected selected = hologram.select(player, action);
         if (selected != null) {
             playSelectSound(player, current, selected);
         }
+        return true;
+    }
+
+    public boolean pressArrow(@NotNull Player player, @NotNull MouseKey pressed) {
+        Settings current = settings;
+        if (current == null || isCoolingDown(player.getUniqueId(), current)) return false;
+        for (BoardHologram hologram : holograms.values()) {
+            ButtonAction action = hologram.pointedControl(player);
+            if ((action instanceof ButtonAction.Cycle || action instanceof ButtonAction.Navigation)
+                    && press(player, hologram, action, pressed, current)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void markInteract(@NotNull UUID viewerId) {
@@ -169,6 +193,7 @@ public final class HologramManager {
         if (current == null || isCoolingDown(viewerId, current)) {
             return;
         }
+        if (pressArrow(player, MouseKey.LEFT)) return;
         for (BoardHologram hologram : holograms.values()) {
             BoardHologram.RowClick click = hologram.clickRow(player);
             if (click != null) {
@@ -236,9 +261,7 @@ public final class HologramManager {
         selections.forget(viewerId);
         lastClicks.remove(viewerId);
         interacts.remove(viewerId);
-        for (BoardHologram hologram : holograms.values()) {
-            hologram.forget(viewerId);
-        }
+        resend(viewerId);
         leaderboards.forget(viewerId);
     }
 

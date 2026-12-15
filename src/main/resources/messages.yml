@@ -5,6 +5,12 @@ not-ready: "{prefix} <white>Плагин ещё загружается или в
 board-not-found: "{prefix} <white>Табло <#82ABF0>{id}</#82ABF0> не найдено. Список табло: <#82ABF0>/{command} list"
 type-missing: "{prefix} <white>Нет файла <#82ABF0>tops/{type}.yml</#82ABF0>. Есть: <#82ABF0>{types}"
 
+command:
+  denied: "{prefix} <red>У тебя нет прав на эту команду."
+  syntax: "{prefix} <white>Использование: <#82ABF0>/{syntax}"
+  argument: "{prefix} <red>Неверный аргумент. <white>{error}"
+  failed: "{prefix} <red>Команда завершилась ошибкой. Подробности в консоли."
+
 help:
   - "{prefix} <white>Команды:"
   - " <#82ABF0>/{command} preview [id] [эффект] <dark_gray>»</dark_gray> <white>проверить эффект на своём экране"

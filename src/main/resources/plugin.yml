@@ -8,7 +8,7 @@ paper-plugin-loader: ru.rulhot.rVisualBoards.PluginLibraries
 authors: [ Rulhot ]
 
 depend: [PlaceholderAPI, packetevents]
-softdepend: [ajLeaderboards, LiteBans, LibertyBans, AdvancedBan, MiniPlaceholders, ItemsAdder, Nexo]
+softdepend: [ajLeaderboards, LiteBans, LibertyBans, AdvancedBan, MiniPlaceholders, ItemsAdder, Nexo, SkinsRestorer]
 
 libraries:
   - org.incendo:cloud-paper:2.0.1

@@ -10,7 +10,7 @@ command:
 
 # Клики по кнопкам табло
 clicks:
-  cooldown-millis: 300 # пауза между кликами одного игрока
+  cooldown-millis: 300 # пауза между кликами одного игрока, в миллисекундах
 
 # Увеличение кнопок и строк, на которые смотрит игрок
 hover:
@@ -29,8 +29,8 @@ hover:
     - name
     - value
   row-scale: 1.1
-  distance: 6.0
-  duration-ticks: 3
+  distance: 6.0 # дальность наведения, в блоках
+  duration-ticks: 3 # длительность анимации наведения, в тиках
 
 # Листание мест сменой слота хотбара, пока игрок смотрит на строки
 scroll:
@@ -38,7 +38,7 @@ scroll:
   smooth-animation: true # false — строки переключаются сразу при прокрутке колёсиком
   max-places: 100 # до какого места листать
   step: 1
-  distance: 8.0
+  distance: 8.0 # дальность прокрутки, в блоках
   reset-distance: 10.0 # расстояние в блоках для сброса прокрутки, рейтинга и периода на любом табло
 
 # Анимация появления табло и смены топа
@@ -48,23 +48,23 @@ animation:
   appear: true
   types:
     - CASCADE
-  duration-ticks: 6
-  stagger-ticks: 1
-  distance: 0.6
+  duration-ticks: 6 # длительность фазы в тиках
+  stagger-ticks: 1 # задержка между строками в тиках
+  distance: 0.6 # сдвиг в блоках при масштабе 1
 
 nicknames:
   own-format: "<gold><bold>{name}" # оформление своего ника в списке; "{name}" для обычного вида
   punishments:
     enabled: true # нужны LiteBans, LibertyBans или AdvancedBan на этом сервере
-    bannedаа-format: "<red><strikethrough>{name}"
+    banned-format: "<red><strikethrough>{name}"
 
 # Эффекты табло
 effects:
   wave:
     enabled: true # при обновлении топа строки по очереди подпрыгивают
-    height: 0.05 # на сколько блоков подпрыгивает строка
-    stagger-ticks: 1 # задержка между соседними строками
-    duration-ticks: 4
+    height: 0.05 # высота движения в блоках
+    stagger-ticks: 1 # задержка между соседними строками в тиках
+    duration-ticks: 4 # длительность волны в тиках
 
 # Шаблоны плейсхолдеров ajLeaderboards. {board}, {place} и {type} подставляет плагин
 placeholders:

@@ -6,13 +6,14 @@ import net.kyori.adventure.sound.Sound;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.util.BoundingBox;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.hologram.HologramView.Button;
-import ru.rulhot.rVisualBoards.hologram.HologramView.Cell;
 import ru.rulhot.rVisualBoards.model.BoardLayout.Clicks.MouseKey;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot.Entry;
@@ -24,11 +25,9 @@ import ru.rulhot.rVisualBoards.model.TopDefinition.Period;
 import ru.rulhot.rVisualBoards.util.MessageUtil;
 import ru.rulhot.rVisualBoards.util.SchedulerUtil;
 
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -36,6 +35,7 @@ public final class BoardHologram {
 
     private static final double KEEP_MARGIN = 4D;
     private static final double ORPHAN_MARGIN = 1D;
+    private static final int CHUNK_SHIFT = 4;
     private static final long FIRST_TICK_DELAY = 1L;
     private static final double NORMAL_ZOOM = 1D;
     private static final int MAX_NEW_VIEWS_PER_TICK = 3;
@@ -60,6 +60,7 @@ public final class BoardHologram {
     private volatile @Nullable SchedulerUtil.Task hoverTask;
 
     private volatile boolean stopped;
+    private long scan;
     private boolean spawned;
     private boolean catchingUp;
 
@@ -77,7 +78,7 @@ public final class BoardHologram {
         this.origin = frame.origin();
         int periodCount = this.tops.stream().mapToInt(top -> top.periods().size()).max().orElse(0);
         this.geometry = BoardGeometry.of(context.layout(), this.tops.size(), periodCount);
-        this.spawner = new HologramSpawner(context, board.id(), geometry);
+        this.spawner = new HologramSpawner(context, board.id(), geometry, this.tops);
         this.renderer = new HologramRenderer(context, geometry, this.tops);
         this.animator = new SwitchAnimator(context, origin, renderer, frame.scale());
     }
@@ -123,16 +124,12 @@ public final class BoardHologram {
         if (stopped || current == null) {
             return null;
         }
+        view.touched();
         if (action instanceof ButtonAction.Navigation nav) {
             if (nav.isLabel()) return null;
-            Location eye = player.getEyeLocation();
-            if (!frame.world().equals(eye.getWorld())) return null;
-            BoardFrame.Point point = view.frame().project(eye.getX(), eye.getY(), eye.getZ(),
-                    eye.getYaw(), eye.getPitch(), context.settings().scroll().distance());
-            if (point == null || !renderer.onArrow(view, current, nav, point)) return null;
             if (nav == ButtonAction.Navigation.PAGE_LEFT || nav == ButtonAction.Navigation.PAGE_RIGHT) {
                 int step = nav == ButtonAction.Navigation.PAGE_LEFT ? -1 : 1;
-                context.scheduler().runAt(origin, () -> scrollView(view, step * view.rows().size()));
+                context.scheduler().runAt(origin, () -> scrollView(view, step * view.rows.size()));
                 return null;
             }
             action = switch (nav) {
@@ -143,7 +140,7 @@ public final class BoardHologram {
             };
         }
         if (!context.layout().paged() && tops.size() == 1 && action instanceof ButtonAction.Cycle cycle) {
-            context.scheduler().runAt(origin, () -> scrollView(view, cycle.step() * view.rows().size()));
+            context.scheduler().runAt(origin, () -> scrollView(view, cycle.step() * view.rows.size()));
             return null;
         }
         TopDefinition target = resolveTop(view, current, action);
@@ -153,14 +150,10 @@ public final class BoardHologram {
         }
         UUID viewerId = player.getUniqueId();
         String viewerName = player.getName();
-        boolean rowsOnly = target == current;
         if (!context.layout().paged()) context.selections().put(viewerId, board.id(), target.id(), period);
         context.leaderboards().request(target.board(), period);
-        context.scheduler().runAt(origin, () -> switchTo(view, target, period, viewerName, rowsOnly));
-        if (context.layout().table().personalRow()) {
-            context.leaderboards().fetchStanding(viewerId, viewerName, target.board(), period)
-                    .thenRun(() -> refreshStanding(viewerId));
-        }
+        context.scheduler().runAt(origin, () -> switchTo(view, target, period, viewerName));
+        fetchStanding(viewerId, viewerName, target, period);
         return new Selected(target, target != current);
     }
 
@@ -168,10 +161,24 @@ public final class BoardHologram {
         return ButtonAction.keyOf(context.layout().clicks(), action).accepts(pressed);
     }
 
+    public @Nullable ButtonAction pointedControl(@NotNull Player player) {
+        HologramView view = views.get(player.getUniqueId());
+        if (stopped || view == null) return null;
+        Location eye = player.getEyeLocation();
+        if (!frame.world().equals(eye.getWorld())) return null;
+        var reach = player.getAttribute(Attribute.ENTITY_INTERACTION_RANGE);
+        if (reach == null) return null;
+        BoardFrame.Point point = view.frame.project(eye.getX(), eye.getY(), eye.getZ(),
+                eye.getYaw(), eye.getPitch(), reach.getValue(), context.layout().spacing().depthStep() * 2D);
+        if (point == null) return null;
+        ButtonAction action = geometry.controlAt(point.x(), point.y(), context.layout().paged());
+        return action == null || isBlocked(player, point) ? null : action;
+    }
+
     public @Nullable Selected flipPeriod(@NotNull Player player) {
         HologramView view = views.get(player.getUniqueId());
         if (context.layout().paged() || view == null || !accepts(ButtonAction.Table.NEXT_PERIOD, MouseKey.LEFT)
-                || !isLookingAtRows(player, view.frame(), context.settings().scroll().distance())) {
+                || !isLookingAtRows(player)) {
             return null;
         }
         return select(player, ButtonAction.Table.NEXT_PERIOD);
@@ -183,30 +190,24 @@ public final class BoardHologram {
         if (stopped || top == null || top.rowClick().isEmpty() || view.isAnimating()) {
             return null;
         }
-        Location eye = player.getEyeLocation();
-        BoardFrame.Point point = frame.world().equals(eye.getWorld())
-                ? view.frame().project(eye.getX(), eye.getY(), eye.getZ(), eye.getYaw(), eye.getPitch(),
-                context.settings().scroll().distance())
-                : null;
+        BoardFrame.Point point = aimedPoint(player);
         int slot = point == null || isBlocked(player, point) ? BoardGeometry.NO_ROW : geometry.rowAt(point.x(), point.y());
-        LeaderboardSnapshot snapshot = context.leaderboards().snapshot(top.board(), view.period());
-        Entry entry = slot == BoardGeometry.NO_ROW || snapshot == null
-                ? null
-                : snapshot.entry(view.scrollOffset() + slot);
+        Entry entry = entryAt(view, top, slot);
         return entry == null ? null : new RowClick(top, entry);
     }
 
     public boolean scroll(@NotNull Player player, int delta) {
-        if (context.layout().paged() || (tops.size() == 1 && context.layout().buttons().enabled() && context.layout().buttons().arrows())) return false;
+        if (renderer.usesPages()) return false;
         HologramView view = views.get(player.getUniqueId());
         TopDefinition top = view == null ? null : topsById.get(view.topId());
         if (stopped || top == null || view.isAnimating()
                 || (!view.wheelMoving && !renderer.canScroll(view, top, delta))
-                || !isLookingAtRows(player, view.frame(), context.settings().scroll().distance())) {
+                || !isLookingAtRows(player)) {
             return false;
         }
+        view.touched();
         context.scheduler().runAt(origin, () -> {
-            if (stopped || views.get(view.viewerId()) != view || view.isAnimating() || !view.topId().equals(top.id())) return;
+            if (stopped || views.get(view.viewerId) != view || view.isAnimating() || !view.topId().equals(top.id())) return;
             if (!context.settings().scroll().smoothAnimation()) {
                 renderer.scroll(view, top, delta);
                 return;
@@ -215,6 +216,14 @@ public final class BoardHologram {
             if (!view.wheelMoving) wheelStep(view, top);
         });
         return true;
+    }
+
+    private void fetchStanding(@NotNull UUID viewerId, @NotNull String name, @NotNull TopDefinition top,
+                               @NotNull Period period) {
+        if (context.layout().table().personalRow()) {
+            context.leaderboards().fetchStanding(viewerId, name, top.board(), period)
+                    .thenRun(() -> refreshStanding(viewerId));
+        }
     }
 
     public void refreshStanding(@NotNull UUID viewerId) {
@@ -284,28 +293,31 @@ public final class BoardHologram {
     }
 
     private void switchTo(@NotNull HologramView view, @NotNull TopDefinition top, @NotNull Period period,
-                          @NotNull String viewerName, boolean rowsOnly) {
-        if (stopped || views.get(view.viewerId()) != view) {
+                          @NotNull String viewerName) {
+        if (stopped || views.get(view.viewerId) != view) {
             return;
         }
         if (view.wheelMoving) {
             view.wheelMoving = false;
             shiftRows(view, 0, 0);
         }
+        TopDefinition previous = topsById.get(view.topId());
+        if (previous == top && period == view.period()) return;
+        boolean rowsOnly = previous == top && !view.isAnimating();
         view.select(top.id(), period);
-        view.scrollOffset(0);
+        view.scrollOffset = 0;
         animator.play(view, top, viewerName, rowsOnly);
     }
 
     private void wheelStep(HologramView view, TopDefinition top) {
-        int step = Integer.compare(view.wheelTarget, view.scrollOffset());
+        int step = Integer.compare(view.wheelTarget, view.scrollOffset);
         if (step == 0 || !renderer.canScroll(view, top, step)) {
             view.wheelMoving = false;
             return;
         }
         view.wheelMoving = true;
         int generation = view.generation();
-        double halfLine = step * geometry.line() * view.frame().scale() / 2;
+        double halfLine = step * geometry.line() * view.frame.scale() / 2;
         shiftRows(view, halfLine, 2);
         context.scheduler().runAtLater(origin, () -> {
             if (!view.isCurrent(generation)) return;
@@ -322,32 +334,33 @@ public final class BoardHologram {
     }
 
     private static void shiftRows(HologramView view, double offset, int ticks) {
-        for (var row : view.rows()) {
-            for (Cell cell : row) {
-                for (HologramPart part : cell.parts()) {
-                    part.shiftY(offset);
-                    part.apply(ticks);
-                }
+        for (var group : view.groups) {
+            if (group.kind() != HologramView.GroupKind.ROW) continue;
+            for (HologramPart part : group.parts()) {
+                part.shiftY(offset);
+                part.apply(ticks);
             }
         }
     }
 
     private void scrollView(@NotNull HologramView view, int delta) {
         TopDefinition top = topsById.get(view.topId());
-        if (stopped || views.get(view.viewerId()) != view || top == null || view.isAnimating()
+        if (stopped || views.get(view.viewerId) != view || top == null || view.isAnimating()
                 || !renderer.canScroll(view, top, delta)) {
             return;
         }
         renderer.scroll(view, top, delta);
     }
 
-    private boolean isLookingAtRows(@NotNull Player player, @NotNull BoardFrame viewFrame, double maxDistance) {
+    private @Nullable BoardFrame.Point aimedPoint(@NotNull Player player) {
         Location eye = player.getEyeLocation();
-        if (!frame.world().equals(eye.getWorld())) {
-            return false;
-        }
-        BoardFrame.Point point = viewFrame.project(eye.getX(), eye.getY(), eye.getZ(), eye.getYaw(), eye.getPitch(),
-                maxDistance);
+        if (!frame.world().equals(eye.getWorld())) return null;
+        return frame.project(eye.getX(), eye.getY(), eye.getZ(), eye.getYaw(), eye.getPitch(),
+                context.settings().scroll().distance());
+    }
+
+    private boolean isLookingAtRows(@NotNull Player player) {
+        BoardFrame.Point point = aimedPoint(player);
         return point != null && geometry.isOnRows(point.x(), point.y()) && !isBlocked(player, point);
     }
 
@@ -372,8 +385,8 @@ public final class BoardHologram {
         double keepRadius = radius + KEEP_MARGIN;
         int created = 0;
         boolean pending = false;
-        Set<UUID> present = new HashSet<>();
-        TopDefinition initial = context.layout().paged() ? tops.getFirst() : defaultTop();
+        long currentScan = ++scan;
+        TopDefinition initial = defaultTop();
         for (Player player : frame.world().getPlayers()) {
             if (!Bukkit.isOwnedByCurrentRegion(player)) {
                 continue;
@@ -389,7 +402,7 @@ public final class BoardHologram {
             HologramView view = views.get(viewerId);
             if (view != null
                     && shouldReset(deltaX, deltaY, deltaZ, context.settings().scroll().resetDistance(),
-                    view.scrollOffset(), view.topId().equals(initial.id()),
+                    view.scrollOffset, view.topId().equals(initial.id()),
                     view.period() == initial.defaultPeriod())) {
                 context.selections().forget(viewerId, board.id());
                 removeView(viewerId);
@@ -409,9 +422,14 @@ public final class BoardHologram {
                 }
                 created++;
             }
-            present.add(viewerId);
+            view.lastSeen = currentScan;
             TopDefinition top = topsById.get(view.topId());
             if (top == null) {
+                continue;
+            }
+            double resetDistance = context.settings().scroll().resetDistance();
+            if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ < resetDistance * resetDistance
+                    && autoSwitch(view, top, player.getName())) {
                 continue;
             }
             context.leaderboards().request(top.board(), view.period());
@@ -425,8 +443,9 @@ public final class BoardHologram {
                 renderer.renderStanding(view, top, player.getName());
             }
         }
-        for (UUID viewerId : List.copyOf(views.keySet())) {
-            if (!present.contains(viewerId)) {
+        for (HologramView view : views.values()) {
+            if (view.lastSeen != currentScan) {
+                UUID viewerId = view.viewerId;
                 context.selections().forget(viewerId, board.id());
                 removeView(viewerId);
             }
@@ -435,6 +454,20 @@ public final class BoardHologram {
             catchingUp = true;
             context.scheduler().runAtLater(origin, this::catchUp, CATCH_UP_DELAY_TICKS);
         }
+    }
+
+    private boolean autoSwitch(@NotNull HologramView view, @NotNull TopDefinition current, @NotNull String viewerName) {
+        int seconds = context.layout().buttons().autoSwitchSeconds();
+        if (seconds <= 0 || tops.size() < 2 || !view.canAutoSwitch(seconds * 1000L)) return false;
+        TopDefinition next = tops.get((tops.indexOf(current) + 1) % tops.size());
+        Period period = next.periodOr(view.period());
+        view.touched();
+        context.leaderboards().request(next.board(), period);
+        if (context.layout().table().personalRow()) {
+            context.leaderboards().watch(view.viewerId, viewerName, next.board(), period);
+        }
+        switchTo(view, next, period, viewerName);
+        return true;
     }
 
     static boolean shouldReset(double dx, double dy, double dz, double resetDistance,
@@ -476,7 +509,7 @@ public final class BoardHologram {
                         int duration = settings.hover().durationTicks();
                         zoom(parts, settings.hover().rowScale(), duration);
                         context.scheduler().runAtLater(origin, () -> {
-                            if (!view.isDetached() && (view.hoveredRow() != 1 || view.hoveredColumn != column)) zoom(parts, NORMAL_ZOOM, duration);
+                            if (!view.isDetached() && (view.hoveredRow != 1 || view.hoveredColumn != column)) zoom(parts, NORMAL_ZOOM, duration);
                         }, duration + 1L);
                     }
                 }
@@ -493,10 +526,10 @@ public final class BoardHologram {
         int generation = view.generation();
         double height = effects.waveHeight() * frame.scale();
         int duration = effects.waveDurationTicks();
-        List<List<Cell>> rows = view.rows();
-        for (int index = 0; index < rows.size(); index++) {
-            List<HologramPart> parts = rows.get(index).stream().flatMap(cell -> cell.parts().stream()).toList();
-            long delay = FIRST_TICK_DELAY + (long) index * effects.waveStaggerTicks();
+        for (var group : view.groups) {
+            if (group.kind() != HologramView.GroupKind.ROW) continue;
+            List<HologramPart> parts = group.parts();
+            long delay = FIRST_TICK_DELAY + (long) (group.slot() - 1) * effects.waveStaggerTicks();
             context.scheduler().runAtLater(origin, () -> {
                 if (view.isCurrent(generation) && !view.isAnimating()) {
                     bounce(parts, height, duration);
@@ -532,7 +565,7 @@ public final class BoardHologram {
         TopSelections.Selection remembered = context.layout().paged() ? null : context.selections().get(viewerId, board.id());
         TopDefinition top = remembered == null ? null : topsById.get(remembered.topId());
         if (top == null) {
-            top = context.layout().paged() ? tops.getFirst() : defaultTop();
+            top = defaultTop();
         }
         Period period = remembered == null ? top.defaultPeriod() : top.periodOr(remembered.period());
         HologramView view = spawner.spawnView(viewer, frame, viewerId, top.id(), period);
@@ -540,15 +573,13 @@ public final class BoardHologram {
         context.leaderboards().request(top.board(), period);
         renderer.renderButtons(view, top);
         renderer.renderTable(view, top, player.getName());
-        if (context.layout().table().personalRow()) {
-            context.leaderboards().fetchStanding(viewerId, player.getName(), top.board(), period)
-                    .thenRun(() -> refreshStanding(viewerId));
-        }
+        fetchStanding(viewerId, player.getName(), top, period);
         animator.appear(view);
         return view;
     }
 
     private @NotNull TopDefinition defaultTop() {
+        if (context.layout().paged()) return tops.getFirst();
         String preferred = board.defaultTop();
         TopDefinition top = preferred == null ? null : topsById.get(preferred);
         return top == null ? tops.getFirst() : top;
@@ -564,31 +595,29 @@ public final class BoardHologram {
             int button = point == null || !hover.buttons()
                     ? BoardGeometry.NO_BUTTON
                     : geometry.buttonAt(point.x(), point.y());
-            if (button != view.hoveredButton()) {
-                zoomHoveredButton(view, view.hoveredButton(), NORMAL_ZOOM, hover);
+            if (button != view.hoveredButton) {
+                zoomHoveredButton(view, view.hoveredButton, NORMAL_ZOOM, hover);
                 zoomHoveredButton(view, button, hover.scale(), hover);
-                view.hoveredButton(button);
+                view.hoveredButton = button;
                 if (button != BoardGeometry.NO_BUTTON) {
                     hoverFeedback(view, FormatKey.HINT_BUTTON, null);
                 }
             }
             int hinted = point == null ? BoardGeometry.NO_ROW : geometry.rowAt(point.x(), point.y());
-            if (hinted != view.hintedRow()) {
-                view.hintedRow(hinted);
-                Entry entry = hinted == BoardGeometry.NO_ROW ? null : entryAt(view, hinted);
+            if (hinted != view.hintedRow) {
+                view.hintedRow = hinted;
+                Entry entry = entryAt(view, topsById.get(view.topId()), hinted);
                 if (entry != null) {
                     hoverFeedback(view, FormatKey.HINT_ROW, entry);
                 }
             }
             if (view.isAnimating()) {
-                view.hoveredRow(BoardGeometry.NO_ROW);
+                view.hoveredRow = BoardGeometry.NO_ROW;
                 continue;
             }
-            int row = point == null || !hover.rows() || hover.rowScale() == NORMAL_ZOOM
-                    ? BoardGeometry.NO_ROW
-                    : geometry.rowAt(point.x(), point.y());
+            int row = hover.rows() && hover.rowScale() != NORMAL_ZOOM ? hinted : BoardGeometry.NO_ROW;
             int column = -1;
-            if (hover.cellOnly() && row != BoardGeometry.NO_ROW) {
+            if (hover.cellOnly() && row != BoardGeometry.NO_ROW && point != null) {
                 var columns = context.layout().columns().ordered();
                 for (int i = 0; i < columns.size(); i++) {
                     if (hover.columns().contains(columns.get(i).id())
@@ -599,23 +628,23 @@ public final class BoardHologram {
                 }
                 if (column < 0) row = BoardGeometry.NO_ROW;
             }
-            if (row != view.hoveredRow() || column != view.hoveredColumn) {
-                zoom(hoverParts(view, view.hoveredRow(), view.hoveredColumn), NORMAL_ZOOM, hover.durationTicks());
+            if (row != view.hoveredRow || column != view.hoveredColumn) {
+                zoom(hoverParts(view, view.hoveredRow, view.hoveredColumn), NORMAL_ZOOM, hover.durationTicks());
                 zoom(hoverParts(view, row, column), hover.rowScale(), hover.durationTicks());
                 view.hoveredColumn = column;
-                view.hoveredRow(row);
+                view.hoveredRow = row;
             }
         }
     }
 
-    private @Nullable Entry entryAt(@NotNull HologramView view, int slot) {
-        TopDefinition top = topsById.get(view.topId());
+    private @Nullable Entry entryAt(@NotNull HologramView view, @Nullable TopDefinition top, int slot) {
+        if (slot == BoardGeometry.NO_ROW) return null;
         LeaderboardSnapshot snapshot = top == null ? null : context.leaderboards().snapshot(top.board(), view.period());
-        return snapshot == null ? null : snapshot.entry(view.scrollOffset() + slot);
+        return snapshot == null ? null : snapshot.entry(view.scrollOffset + slot);
     }
 
     private void hoverFeedback(@NotNull HologramView view, @NotNull FormatKey hintKey, @Nullable Entry entry) {
-        Player player = Bukkit.getPlayer(view.viewerId());
+        Player player = Bukkit.getPlayer(view.viewerId);
         TopDefinition top = topsById.get(view.topId());
         if (player == null || top == null || !Bukkit.isOwnedByCurrentRegion(player)) {
             return;
@@ -633,18 +662,18 @@ public final class BoardHologram {
     }
 
     private @Nullable BoardFrame.Point lookPoint(@NotNull HologramView view, double maxDistance) {
-        Player player = Bukkit.getPlayer(view.viewerId());
+        Player player = Bukkit.getPlayer(view.viewerId);
         if (player == null || !Bukkit.isOwnedByCurrentRegion(player)) {
             return null;
         }
         Location position = player.getLocation(viewerPosition);
-        return view.frame().project(position.getX(), position.getY() + player.getEyeHeight(),
+        return view.frame.project(position.getX(), position.getY() + player.getEyeHeight(),
                 position.getZ(), position.getYaw(), position.getPitch(), maxDistance);
     }
 
     private void zoomHoveredButton(HologramView view, int index, double scale, Settings.Hover hover) {
         if (index == BoardGeometry.NO_BUTTON) return;
-        Button button = view.buttons().get(index);
+        Button button = view.buttons.get(index);
         String type = switch (button.action()) {
             case ButtonAction.Navigation nav -> switch (nav) {
                 case TOP_LEFT, TOP_RIGHT -> "top-arrows";
@@ -663,7 +692,7 @@ public final class BoardHologram {
 
     private List<HologramPart> hoverParts(HologramView view, int row, int column) {
         if (row == BoardGeometry.NO_ROW) return List.of();
-        var cells = view.rows().get(row - 1);
+        var cells = view.rows.get(row - 1);
         if (column >= 0) return List.of(cells.get(column).part());
         var columns = context.layout().columns().ordered();
         return java.util.stream.IntStream.range(0, columns.size())
@@ -681,12 +710,6 @@ public final class BoardHologram {
         return -1;
     }
 
-    private static @NotNull List<HologramPart> rowParts(@NotNull HologramView view, int slot) {
-        List<List<Cell>> rows = view.rows();
-        return slot < 1 || slot > rows.size() ? List.of()
-                : rows.get(slot - 1).stream().flatMap(cell -> cell.parts().stream()).toList();
-    }
-
     private static void zoom(@NotNull List<HologramPart> parts, double zoom, int durationTicks) {
         for (HologramPart part : parts) {
             part.zoom(zoom);
@@ -698,9 +721,34 @@ public final class BoardHologram {
         double halfHeight = geometry.height() * frame.scale() / 2D;
         double horizontal = geometry.width() * frame.scale() / 2D + ORPHAN_MARGIN;
         Location center = origin.clone().add(0D, halfHeight, 0D);
-        for (Entity entity : frame.world().getNearbyEntities(center, horizontal, halfHeight + ORPHAN_MARGIN,
-                horizontal, this::isOwned)) {
-            entity.remove();
+        BoundingBox area = BoundingBox.of(center, horizontal, halfHeight + ORPHAN_MARGIN, horizontal);
+        int minX = Location.locToBlock(area.getMinX()) >> CHUNK_SHIFT;
+        int maxX = Location.locToBlock(area.getMaxX()) >> CHUNK_SHIFT;
+        int minZ = Location.locToBlock(area.getMinZ()) >> CHUNK_SHIFT;
+        int maxZ = Location.locToBlock(area.getMaxZ()) >> CHUNK_SHIFT;
+        World world = frame.world();
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                if (Bukkit.isOwnedByCurrentRegion(world, x, z)) {
+                    removeOrphans(world, x, z, area);
+                } else {
+                    int chunkX = x;
+                    int chunkZ = z;
+                    Location chunk = new Location(world, chunkX << CHUNK_SHIFT, origin.getY(), chunkZ << CHUNK_SHIFT);
+                    context.scheduler().runAt(chunk, () -> removeOrphans(world, chunkX, chunkZ, area));
+                }
+            }
+        }
+    }
+
+    private void removeOrphans(@NotNull World world, int x, int z, @NotNull BoundingBox area) {
+        if (stopped || !world.isChunkLoaded(x, z)) return;
+        var chunk = world.getChunkAt(x, z);
+        if (!chunk.isEntitiesLoaded()) return;
+        for (Entity entity : chunk.getEntities()) {
+            if (Bukkit.isOwnedByCurrentRegion(entity) && area.overlaps(entity.getBoundingBox()) && isOwned(entity)) {
+                entity.remove();
+            }
         }
     }
 

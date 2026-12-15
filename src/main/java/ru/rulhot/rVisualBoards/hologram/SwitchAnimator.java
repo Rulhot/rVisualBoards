@@ -4,6 +4,7 @@ import org.bukkit.Location;
 import org.jetbrains.annotations.NotNull;
 import ru.rulhot.rVisualBoards.hologram.HologramView.Group;
 import ru.rulhot.rVisualBoards.hologram.HologramView.GroupKind;
+import ru.rulhot.rVisualBoards.model.BoardLayout.Column;
 import ru.rulhot.rVisualBoards.model.Settings;
 import ru.rulhot.rVisualBoards.model.Settings.AnimationType;
 import ru.rulhot.rVisualBoards.model.TopDefinition;
@@ -35,24 +36,34 @@ final class SwitchAnimator {
     void play(@NotNull HologramView view, @NotNull TopDefinition top, @NotNull String viewerName, boolean rowsOnly) {
         int generation = view.nextGeneration();
         renderer.renderButtons(view, top);
+        if (view.isAnimating()) resetPose(view);
         if (context.layout().paged() || !animation.enabled()) {
             renderer.renderTable(view, top, viewerName);
             if (animation.enabled()) animateNames(view, generation, pickType());
             return;
         }
         AnimationType type = pickType();
-        List<Group> groups = rowsOnly ? rowGroups(view) : view.groups();
+        List<Group> groups = rowsOnly ? rowGroups(view) : view.groups;
         int duration = animation.durationTicks();
         view.markBusy(delay(groups.size() - 1, type) + duration * 2L + 1L);
         for (int step = 0; step < groups.size(); step++) {
             Group group = groups.get(step);
             long start = delay(step, type);
-            schedule(view, generation, start, () -> leave(group, type));
+            schedule(view, generation, start, () -> pose(group, type, true));
             schedule(view, generation, start + duration, () -> {
                 renderer.renderGroup(view, group, top, viewerName);
-                enter(group, type);
+                pose(group, type, false);
             });
             schedule(view, generation, start + duration + 1L, () -> settle(group));
+        }
+    }
+
+    private static void resetPose(@NotNull HologramView view) {
+        for (Group group : view.groups) {
+            for (HologramPart part : group.parts()) {
+                part.resetPose();
+                part.apply(0);
+            }
         }
     }
 
@@ -66,11 +77,11 @@ final class SwitchAnimator {
             animateNames(view, generation, type);
             return;
         }
-        List<Group> groups = new ArrayList<>(view.groups());
-        List<HologramPart> buttonParts = view.buttons().stream().flatMap(button -> button.parts().stream()).toList();
+        List<Group> groups = new ArrayList<>(view.groups);
+        List<HologramPart> buttonParts = view.buttons.stream().flatMap(button -> button.parts().stream()).toList();
         groups.add(new Group(GroupKind.COLUMNS, 0, buttonParts));
         for (Group group : groups) {
-            enter(group, type);
+            pose(group, type, false);
         }
         view.markBusy(delay(groups.size() - 1, type) + animation.durationTicks() + 1L);
         for (int step = 0; step < groups.size(); step++) {
@@ -80,8 +91,9 @@ final class SwitchAnimator {
     }
 
     private void animateNames(HologramView view, int generation, AnimationType type) {
-        for (int index = 0; index < view.rows().size(); index++) {
-            HologramPart name = view.rows().get(index).get(1).part();
+        int column = nameColumn(context.layout().columns().ordered());
+        for (int index = 0; index < view.rows.size(); index++) {
+            HologramPart name = view.rows.get(index).get(column).part();
             pose(name, type, false);
             name.apply(0);
             schedule(view, generation, delay(index, type) + 1L, () -> {
@@ -91,8 +103,18 @@ final class SwitchAnimator {
         }
     }
 
+    static int nameColumn(@NotNull List<Column> columns) {
+        for (int index = 0; index < columns.size(); index++) {
+            Column column = columns.get(index);
+            if (column.id().equals("name") || (column.content() != null && column.content().highlightOwn())) {
+                return index;
+            }
+        }
+        return columns.size() == 1 ? 0 : 1;
+    }
+
     private static @NotNull List<Group> rowGroups(@NotNull HologramView view) {
-        return view.groups().stream()
+        return view.groups.stream()
                 .filter(group -> group.kind() == GroupKind.ROW || group.kind() == GroupKind.STANDING
                         || group.kind() == GroupKind.TITLE)
                 .toList();
@@ -125,17 +147,10 @@ final class SwitchAnimator {
         }
     }
 
-    private void leave(@NotNull Group group, @NotNull AnimationType type) {
+    private void pose(@NotNull Group group, @NotNull AnimationType type, boolean leaving) {
         for (HologramPart part : group.parts()) {
-            pose(part, type, true);
-            part.apply(animation.durationTicks());
-        }
-    }
-
-    private void enter(@NotNull Group group, @NotNull AnimationType type) {
-        for (HologramPart part : group.parts()) {
-            pose(part, type, false);
-            part.apply(0);
+            pose(part, type, leaving);
+            part.apply(leaving ? animation.durationTicks() : 0);
         }
     }
 

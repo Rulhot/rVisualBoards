@@ -19,6 +19,7 @@ import ru.rulhot.rVisualBoards.model.TopDefinition;
 import ru.rulhot.rVisualBoards.model.TopDefinition.FormatKey;
 import ru.rulhot.rVisualBoards.model.TopDefinition.Period;
 import ru.rulhot.rVisualBoards.util.MessageUtil;
+import ru.rulhot.rVisualBoards.util.PlayerHeads;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,6 +34,8 @@ final class HologramRenderer {
             List.of(FormatKey.ROW_PLACE, FormatKey.ROW_NAME, FormatKey.ROW_VALUE);
     private static final @NotNull List<FormatKey> EMPTY_KEYS =
             List.of(FormatKey.EMPTY_PLACE, FormatKey.EMPTY_NAME, FormatKey.EMPTY_VALUE);
+    private static final @NotNull List<FormatKey> SUMMARY_KEYS =
+            List.of(FormatKey.PERSONAL_NAME, FormatKey.PERSONAL_PLACE, FormatKey.PERSONAL_PLACE_UNRANKED, FormatKey.FOOTER);
 
     private static final @NotNull String PLACE = "place";
     private static final @NotNull String PREFIX = "prefix";
@@ -41,6 +44,7 @@ final class HologramRenderer {
     private static final @NotNull String POSITION = "position";
     private static final @NotNull String LABEL = "label";
     private static final @NotNull String PERIOD = "period";
+    private static final @NotNull String HEAD = "rvb-player-head";
 
     private static final @NotNull Color TRANSPARENT = BoardLayout.TRANSPARENT;
     private static final long NO_VERSION = 0L;
@@ -72,7 +76,7 @@ final class HologramRenderer {
     void renderTable(@NotNull HologramView view, @NotNull TopDefinition top, @NotNull String viewerName) {
         renderTitle(view, top);
         renderHeaders(view, top);
-        renderRows(view, top);
+        renderRows(view, top, snapshot(view, top));
         view.resetStanding();
         renderStanding(view, top, viewerName);
     }
@@ -84,10 +88,11 @@ final class HologramRenderer {
             case HEADERS -> renderHeaders(view, top);
             case ROW -> {
                 LeaderboardSnapshot snapshot = snapshot(view, top);
-                renderRow(view, top, snapshot, group.slot());
-                if (group.slot() == view.rows().size()) {
+                Key key = key(view, top);
+                renderRow(view, top, snapshot, rowCache(key, snapshot), group.slot());
+                if (group.slot() == view.rows.size()) {
                     renderThumb(view, snapshot);
-                    view.markRendered(key(view, top), versionOf(snapshot));
+                    view.markRendered(key, versionOf(snapshot));
                 }
             }
             case STANDING -> {
@@ -106,30 +111,30 @@ final class HologramRenderer {
             return false;
         }
         boolean update = view.showsSame(key) && view.hasData();
-        renderRows(view, top);
+        renderRows(view, top, snapshot);
         return update;
     }
 
     boolean canScroll(@NotNull HologramView view, @NotNull TopDefinition top, int delta) {
-        return clampOffset(view.scrollOffset() + delta, snapshot(view, top)) != view.scrollOffset();
+        return clampOffset(view.scrollOffset + delta, snapshot(view, top)) != view.scrollOffset;
     }
 
     int wheelTarget(HologramView view, TopDefinition top, int delta) {
-        int from = view.wheelMoving ? view.wheelTarget : view.scrollOffset();
+        int from = view.wheelMoving ? view.wheelTarget : view.scrollOffset;
         return clampOffset(from + delta, snapshot(view, top));
     }
 
     void scroll(@NotNull HologramView view, @NotNull TopDefinition top, int delta) {
-        view.scrollOffset(view.scrollOffset() + delta);
-        renderRows(view, top);
+        view.scrollOffset += delta;
+        renderRows(view, top, snapshot(view, top));
     }
 
     void renderStanding(@NotNull HologramView view, @NotNull TopDefinition top, @NotNull String viewerName) {
-        List<Cell> cells = view.standing();
+        List<Cell> cells = view.standing;
         if (cells.isEmpty()) {
             return;
         }
-        Standing standing = context.leaderboards().standing(view.viewerId(), top.board(), view.period());
+        Standing standing = context.leaderboards().standing(view.viewerId, top.board(), view.period());
         if (standing == null) {
             standing = Standing.UNKNOWN;
         }
@@ -142,20 +147,11 @@ final class HologramRenderer {
                 NAME, MessageUtil.nickname(viewerName, context.settings().nicknames(), standing.punishment(), false),
                 VALUE, standing.value(),
                 POSITION, customColumns && !standing.ranked() ? "—" : standing.position(),
-                PERIOD, top.periodName(view.period()));
+                PERIOD, HologramText.template(top.periodName(view.period())).content());
         FormatKey place = standing.ranked() ? FormatKey.PERSONAL_PLACE : FormatKey.PERSONAL_PLACE_UNRANKED;
         Player viewer = viewer(view);
         if (summary != null) {
-            Component text = MessageUtil.parseText(top.format(FormatKey.PERSONAL_NAME), placeholders, viewer)
-                    .append(Component.text(": "))
-                    .append(MessageUtil.parseText(top.format(place), placeholders, viewer));
-            String footer = whiteMouseIcons(top.format(FormatKey.FOOTER));
-            if (!footer.isBlank()) text = text.append(Component.newline())
-                    .append(MessageUtil.parseText(footer, placeholders, viewer));
-            HologramPart part = cells.getFirst().part();
-            if (part.text(text)) {
-                fitPanelText(view.frame(), part, text, summary.bottom(), summary.height(), table.textScale());
-            }
+            renderSummary(view, top, place, placeholders, viewer, cells.getFirst().part());
             view.markStandingRendered(standing, key);
             return;
         }
@@ -166,11 +162,44 @@ final class HologramRenderer {
         for (int index = 0; index < cells.size(); index++) {
             Column column = columns.get(index);
             String format = column.content() == null ? top.format(keys.get(index)) : column.content().personal();
-            setCell(view.frame(), cells.get(index), columns.get(index), geometry.standingBottom(),
-                    cellText(MessageUtil.parseText(format, placeholders, viewer)),
+            setCell(view.frame, cells.get(index), columns.get(index), geometry.standingBottom(),
+                    cellText(HologramText.parse(format, placeholders, viewer)),
                     hasTexture("personal-row"), 0D);
         }
         view.markStandingRendered(standing, key);
+    }
+
+    static boolean hasSizedSummary(TopDefinition top) {
+        return SUMMARY_KEYS.stream().anyMatch(key -> HologramText.template(top.format(key)).scale() != 0D);
+    }
+
+    private void renderSummary(HologramView view, TopDefinition top, FormatKey place, Map<String, ?> placeholders,
+                               @Nullable Player viewer, HologramPart part) {
+        var name = HologramText.parse(top.format(FormatKey.PERSONAL_NAME), placeholders, viewer);
+        var position = HologramText.parse(top.format(place), placeholders, viewer);
+        var personal = new HologramText(name.component().append(Component.text(": ")).append(position.component()),
+                name.scaleOr(position.scale()), name.scale() == 0D ? position.exact() : name.exact());
+        String rawFooter = whiteMouseIcons(top.format(FormatKey.FOOTER));
+        var footer = HologramText.parse(rawFooter, placeholders, viewer);
+        HologramPart footerPart = view.footer;
+        if (footerPart == null) {
+            Component combined = rawFooter.isBlank() ? personal.component()
+                    : personal.component().append(Component.newline()).append(footer.component());
+            if (part.text(combined)) {
+                fitPanelText(view.frame, part, new HologramText(combined, 0D, false), summary, table.textScale(),
+                        BoardGeometry.TEXTURE_TEXT_DEPTH);
+            }
+            return;
+        }
+        double depth = BoardGeometry.TEXTURE_TEXT_DEPTH;
+        var personalBox = new BoardGeometry.Box(0D, geometry.standingBottom(), table.width(), geometry.line());
+        var footerBox = new BoardGeometry.Box(0D, spacing.padding(), table.width(), context.layout().footer().height());
+        if (part.text(personal)) {
+            fitPanelText(view.frame, part, personal, personalBox, table.textScale(), depth);
+        }
+        if (footerPart.text(footer)) {
+            fitPanelText(view.frame, footerPart, footer, footerBox, table.textScale(), depth);
+        }
     }
 
     static String whiteMouseIcons(String footer) {
@@ -181,115 +210,102 @@ final class HologramRenderer {
 
     void renderButtons(@NotNull HologramView view, @NotNull TopDefinition selected) {
         if (!context.layout().paged()) view.reveal(Math.max(0, tops.indexOf(selected)), geometry.buttonCount());
+        if (view.buttons.isEmpty()) return;
         Player viewer = viewer(view);
-        double labelScale = labelScale(selected, viewer);
-        double tabScale = tabScale(selected, viewer);
-        for (Button button : view.buttons()) {
+        List<HologramText> labels = geometry.buttonCount() == 0 ? List.of() : tops.stream()
+                .map(top -> label(top, selected, top.id().equals(selected.id()), viewer)).toList();
+        double labelScale = sharedScale(labels, geometry.buttonWidth(), context.layout().buttons().textScale());
+        List<HologramText> tabs = geometry.tabCount() == 0 ? List.of() : selected.periods().stream()
+                .map(period -> tabLabel(selected, period, true, viewer)).toList();
+        double tabScale = tabs.isEmpty() ? 0D : sharedScale(tabs,
+                geometry.box(geometry.buttonCount() + geometry.arrowCount()).width(), context.layout().tabs().textScale());
+        for (Button button : view.buttons) {
             switch (button.action()) {
-                case ButtonAction.Cycle cycle -> button.label().text(MessageUtil.parseText(selected.format(
-                        cycle == ButtonAction.Cycle.NEXT ? FormatKey.ARROW_RIGHT : FormatKey.ARROW_LEFT),
-                        Map.of(), viewer));
+                case ButtonAction.Cycle cycle -> {
+                    HologramText arrow = arrow(selected, cycle == ButtonAction.Cycle.PREVIOUS, viewer);
+                    renderLabel(view.frame, button, arrow, context.layout().buttons().textScale());
+                }
                 case ButtonAction.Navigation nav -> {
-                    Component text = switch (nav) {
+                    HologramText text = switch (nav) {
                         case TOP_LABEL -> label(selected, selected, true, viewer);
                         case PERIOD_LABEL -> tabLabel(selected, view.period(), true, viewer);
-                        case PAGE_LEFT, TOP_LEFT, PERIOD_LEFT ->
-                                MessageUtil.parseText(selected.format(FormatKey.ARROW_LEFT), Map.of(), viewer);
-                        default -> MessageUtil.parseText(selected.format(FormatKey.ARROW_RIGHT), Map.of(), viewer);
+                        default -> arrow(selected, leftArrow(nav), viewer);
                     };
-                    button.label().text(text);
-                    fitLabel(view.frame(), button, fittedScale(context.fontMetrics().width(text),
-                            button.box().width(), context.layout().buttons().textScale()));
+                    button.label().text(text.component());
+                    fitLabel(view.frame, button, buttonScale(text, button.box(), context.layout().buttons().textScale()));
                 }
-                case ButtonAction.Slot slot -> renderSlot(view, selected, button, slot, labelScale, viewer);
-                case ButtonAction.PeriodTab tab -> renderTab(view, selected, button, tab, tabScale, viewer);
+                case ButtonAction.Slot slot -> {
+                    int index = view.buttonOffset() + slot.index();
+                    renderLabel(view.frame, button, labels.get(index), labelScale);
+                    Color active = selected.buttonColor() == null ? colors.buttonSelected() : selected.buttonColor();
+                    button.panel().recolor(tops.get(index).id().equals(selected.id()) ? active : colors.button());
+                }
+                case ButtonAction.PeriodTab tab -> {
+                    if (tab.index() >= tabs.size()) {
+                        button.label().text(Component.empty());
+                        button.panel().recolor(TRANSPARENT);
+                        continue;
+                    }
+                    Period period = selected.periods().get(tab.index());
+                    boolean active = period == view.period();
+                    var text = active ? tabs.get(tab.index()) : tabLabel(selected, period, false, viewer);
+                    renderLabel(view.frame, button, text, tabScale);
+                    button.panel().recolor(active ? colors.tabSelected() : colors.tab());
+                }
                 case ButtonAction.Table table -> {
                 }
             }
         }
     }
 
-    private void renderSlot(@NotNull HologramView view, @NotNull TopDefinition selected, @NotNull Button button,
-                            @NotNull ButtonAction.Slot slot, double labelScale, @Nullable Player viewer) {
-        TopDefinition top = tops.get(view.buttonOffset() + slot.index());
-        boolean active = top.id().equals(selected.id());
-        button.label().text(label(top, selected, active, viewer));
-        fitLabel(view.frame(), button, labelScale);
-        Color selectedColor = selected.buttonColor() == null ? colors.buttonSelected() : selected.buttonColor();
-        recolor(button, active ? selectedColor : colors.button());
+    private void renderLabel(@NotNull BoardFrame frame, @NotNull Button button, @NotNull HologramText text,
+                             double scale) {
+        button.label().text(text.component());
+        fitLabel(frame, button, text.scale() == 0D ? scale : buttonScale(text, button.box(), scale));
     }
 
-    private void renderTab(@NotNull HologramView view, @NotNull TopDefinition selected, @NotNull Button button,
-                           @NotNull ButtonAction.PeriodTab tab, double tabScale, @Nullable Player viewer) {
-        List<Period> periods = selected.periods();
-        if (tab.index() >= periods.size()) {
-            button.label().text(Component.empty());
-            recolor(button, TRANSPARENT);
-            return;
-        }
-        Period period = periods.get(tab.index());
-        boolean active = period == view.period();
-        button.label().text(tabLabel(selected, period, active, viewer));
-        fitLabel(view.frame(), button, tabScale);
-        recolor(button, active ? colors.tabSelected() : colors.tab());
-    }
-
-    private static void recolor(@NotNull Button button, @NotNull Color color) {
-        for (HologramPart panel : button.panels()) {
-            panel.recolor(color);
-        }
-    }
-
-    boolean onArrow(HologramView view, TopDefinition top, ButtonAction.Navigation nav, BoardFrame.Point point) {
-        var box = view.buttons().get(nav.ordinal()).box();
-        boolean left = switch (nav) {
+    private static boolean leftArrow(ButtonAction.Navigation nav) {
+        return switch (nav) {
             case TOP_LEFT, PERIOD_LEFT, PAGE_LEFT -> true;
             default -> false;
         };
-        Component glyph = MessageUtil.parseText(top.format(left ? FormatKey.ARROW_LEFT : FormatKey.ARROW_RIGHT),
-                Map.of(), viewer(view));
-        int pixels = context.fontMetrics().width(glyph);
-        double scale = fittedScale(pixels, box.width(), context.layout().buttons().textScale());
-        double halfWidth = pixels * BoardGeometry.PIXEL * scale / 2;
-        double halfHeight = BoardGeometry.LINE * scale / 2;
-        return Math.abs(point.x() - box.x()) <= halfWidth
-                && Math.abs(point.y() - box.bottom() - box.height() / 2) <= halfHeight;
     }
 
-    private double labelScale(@NotNull TopDefinition selected, @Nullable Player viewer) {
-        double baseScale = context.layout().buttons().textScale();
-        double scale = baseScale;
-        for (TopDefinition top : tops) {
-            Component label = label(top, selected, top.id().equals(selected.id()), viewer);
-            scale = Math.min(scale, fittedScale(context.fontMetrics().width(label), geometry.buttonWidth(), baseScale));
-        }
-        return scale;
+    private static HologramText arrow(TopDefinition top, boolean left, @Nullable Player viewer) {
+        return HologramText.parse(top.format(left ? FormatKey.ARROW_LEFT : FormatKey.ARROW_RIGHT), Map.of(), viewer);
     }
 
-    private double tabScale(@NotNull TopDefinition selected, @Nullable Player viewer) {
-        double baseScale = context.layout().tabs().textScale();
-        if (geometry.tabCount() == 0) {
-            return baseScale;
+    private double sharedScale(@NotNull List<HologramText> labels, double width, double baseScale) {
+        int widest = 0;
+        for (HologramText label : labels) {
+            if (label.scale() == 0D) widest = Math.max(widest, context.fontMetrics().width(label.component()));
         }
-        double width = geometry.box(geometry.buttonCount() + geometry.arrowCount()).width();
-        double scale = baseScale;
-        for (Period period : selected.periods()) {
-            Component label = tabLabel(selected, period, true, viewer);
-            scale = Math.min(scale, fittedScale(context.fontMetrics().width(label), width, baseScale));
-        }
-        return scale;
+        return fittedScale(widest, width, baseScale);
     }
 
-    private @NotNull Component label(@NotNull TopDefinition top, @NotNull TopDefinition selected, boolean active,
+    private @NotNull HologramText label(@NotNull TopDefinition top, @NotNull TopDefinition selected, boolean active,
                                      @Nullable Player viewer) {
-        return MessageUtil.parseText(selected.format(active ? FormatKey.BUTTON_SELECTED : FormatKey.BUTTON),
-                Map.of(LABEL, top.label()), viewer);
+        return formattedLabel(selected.format(active ? FormatKey.BUTTON_SELECTED : FormatKey.BUTTON),
+                LABEL, top.label(), viewer);
     }
 
-    private @NotNull Component tabLabel(@NotNull TopDefinition top, @NotNull Period period, boolean active,
+    private @NotNull HologramText tabLabel(@NotNull TopDefinition top, @NotNull Period period, boolean active,
                                         @Nullable Player viewer) {
-        return MessageUtil.parseText(top.format(active ? FormatKey.TAB_SELECTED : FormatKey.TAB),
-                Map.of(PERIOD, top.periodName(period)), viewer);
+        return formattedLabel(top.format(active ? FormatKey.TAB_SELECTED : FormatKey.TAB),
+                PERIOD, top.periodName(period), viewer);
+    }
+
+    private static HologramText formattedLabel(String format, String placeholder, String label, @Nullable Player viewer) {
+        var template = HologramText.template(label);
+        var text = HologramText.parse(format, Map.of(placeholder, template.content()), viewer);
+        return new HologramText(text.component(), text.scaleOr(template.scale()),
+                text.scale() == 0D ? template.exact() : text.exact());
+    }
+
+    private double buttonScale(HologramText text, BoardGeometry.Box box, double fallback) {
+        if (text.exact()) return text.scale();
+        double scale = text.scale() == 0D ? fallback : Math.min(text.scale(), box.height() / BoardGeometry.LINE);
+        return fittedScale(context.fontMetrics().width(text.component()), box.width(), scale);
     }
 
     private void fitLabel(@NotNull BoardFrame frame, @NotNull Button button, double scale) {
@@ -304,27 +320,46 @@ final class HologramRenderer {
     }
 
     private void renderTitle(@NotNull HologramView view, @NotNull TopDefinition top) {
-        Map<String, String> placeholders = Map.of(PERIOD, top.periodName(view.period()));
+        Map<String, String> placeholders = Map.of(PERIOD, HologramText.template(top.periodName(view.period())).content());
         Player viewer = viewer(view);
-        Component title = MessageUtil.parseText(top.title(), placeholders, viewer);
-        if (view.title().text(title) && hasTexture("title")) {
-            fitPanelText(view.frame(), view.title(), title, geometry.titleBottom(), spacing.titleHeight(), table.titleScale());
-        }
-        HologramPart subtitle = view.subtitle();
+        var title = HologramText.parse(top.title(), placeholders, viewer);
+        boolean textured = hasTexture("title");
+        var box = new BoardGeometry.Box(0D, geometry.titleBottom(), table.width(), spacing.titleHeight());
+        renderPanelText(view.frame, view.title, title, box, table.titleScale(), textured,
+                textured ? BoardGeometry.TEXTURE_TEXT_DEPTH : textDepth(),
+                BoardGeometry.textBottom(box.bottom(), box.height(), table.titleScale()));
+        if (!context.layout().paged()) renderSecondaryText(view, top, placeholders);
+    }
+
+    private void renderSecondaryText(HologramView view, TopDefinition top, Map<String, ?> placeholders) {
+        Player viewer = viewer(view);
+        HologramPart subtitle = view.subtitle;
         if (subtitle != null) {
-            subtitle.text(MessageUtil.parseText(top.format(FormatKey.SUBTITLE), placeholders, viewer));
+            double baseScale = table.textScale() * (context.layout().paged() ? 0.72 : 1D);
+            double height = spacing.subtitleHeight();
+            var box = new BoardGeometry.Box(0D, geometry.titleBottom() - height, table.width(), height);
+            renderPanelText(view.frame, subtitle, HologramText.parse(top.format(FormatKey.SUBTITLE), placeholders, viewer),
+                    box, baseScale, false, textDepth(), BoardGeometry.textBottom(box.bottom(), height, baseScale));
         }
-        HologramPart footer = view.footer();
-        if (footer != null) {
+        HologramPart footer = view.footer;
+        if (footer != null && summary == null) {
             String raw = top.format(FormatKey.FOOTER);
-            Component text = MessageUtil.parseText(whiteMouseIcons(raw), placeholders, viewer);
-            if (!footer.text(text)) return;
-            if (hasTexture("footer")) {
-                fitPanelText(view.frame(), footer, text, spacing.padding(), context.layout().footer().height(), table.textScale());
-            } else {
-                footer.moveTo(view.frame().point(0D, footerBottom(raw), textDepth()));
-            }
+            var box = new BoardGeometry.Box(0D, spacing.padding(), table.width(), context.layout().footer().height());
+            boolean textured = hasTexture("footer");
+            renderPanelText(view.frame, footer, HologramText.parse(whiteMouseIcons(raw), placeholders, viewer),
+                    box, table.textScale(), textured, textured ? BoardGeometry.TEXTURE_TEXT_DEPTH : textDepth(),
+                    footerBottom(raw));
         }
+    }
+
+    private void renderPagedText(HologramView view, TopDefinition top, @Nullable LeaderboardSnapshot snapshot) {
+        int players = snapshot == null ? 0 : snapshot.filledPlaces();
+        String count = snapshot == null ? "…" : players + (snapshot.complete() ? "" : "+");
+        renderSecondaryText(view, top, Map.of(
+                PERIOD, HologramText.template(top.periodName(view.period())).content(),
+                "players", count,
+                "page", 1 + clampOffset(view.scrollOffset, snapshot) / geometry.rows(),
+                "pages", Math.max(1, Math.ceilDiv(players, geometry.rows()))));
     }
 
     private boolean hasTexture(String panel) {
@@ -332,21 +367,34 @@ final class HologramRenderer {
         return context.fontMetrics().bitmap(textures.font(), textures.get(panel)) != null;
     }
 
-    private void fitPanelText(BoardFrame frame, HologramPart part, Component text, double bottom, double height,
-                              double maxScale) {
-        fitPanelText(frame, part, text, new BoardGeometry.Box(0D, bottom, table.width(), height),
-                maxScale, BoardGeometry.TEXTURE_TEXT_DEPTH);
+    private void renderPanelText(BoardFrame frame, HologramPart part, HologramText text, BoardGeometry.Box box,
+                                 double defaultScale, boolean fitByDefault, double depth, double defaultBottom) {
+        if (!part.text(text)) return;
+        if (text.exact() || ((fitByDefault || text.scale() != 0D) && box.height() > 0D)) {
+            fitPanelText(frame, part, text, box, defaultScale, depth);
+            return;
+        }
+        boolean resized = part.rescale((float) (defaultScale * frame.scale()));
+        boolean pivotChanged = part.zoomCenterY(BoardGeometry.LINE * defaultScale * frame.scale() / 2D);
+        if (resized || pivotChanged) part.apply(0);
+        part.moveTo(frame.point(box.x(), defaultBottom, depth));
     }
 
-    private void fitPanelText(BoardFrame frame, HologramPart part, Component text, BoardGeometry.Box box,
-                              double maxScale, double depth) {
-        var placement = BoardGeometry.fitText(context.fontMetrics().measure(text),
-                Math.max(BoardGeometry.PIXEL, box.width() - 2D * spacing.cellPadding()),
-                box.bottom(), box.height(), maxScale);
+    private void fitPanelText(BoardFrame frame, HologramPart part, HologramText text, BoardGeometry.Box box,
+                              double defaultScale, double depth) {
+        var placement = placeText(context.fontMetrics().measure(text.component()), text, box, defaultScale);
         boolean resized = part.rescale((float) (placement.scale() * frame.scale()));
         boolean pivotChanged = part.zoomCenterY((box.bottom() + box.height() / 2D - placement.bottom()) * frame.scale());
         if (resized || pivotChanged) part.apply(0);
         part.moveTo(frame.point(box.x() - BoardGeometry.PIXEL * placement.scale(), placement.bottom(), depth));
+    }
+
+    private BoardGeometry.TextPlacement placeText(FontMetrics.TextBounds bounds, HologramText text, BoardGeometry.Box box,
+                                                   double defaultScale) {
+        if (text.exact()) return BoardGeometry.placeText(bounds, box.bottom(), box.height(), text.scale());
+        return BoardGeometry.fitText(bounds,
+                Math.max(BoardGeometry.PIXEL, box.width() - 2D * spacing.cellPadding()),
+                box.bottom(), box.height(), text.scaleOr(defaultScale));
     }
 
     private double footerBottom(@NotNull String raw) {
@@ -359,50 +407,42 @@ final class HologramRenderer {
     }
 
     private void renderHeaders(@NotNull HologramView view, @NotNull TopDefinition top) {
-        List<HologramPart> headers = view.headers();
+        List<HologramPart> headers = view.headers;
         Player viewer = viewer(view);
         for (int index = 0; index < headers.size(); index++) {
             Column column = columns.get(index);
             String format = column.content() == null ? top.format(HEADER_KEYS.get(index)) : column.content().header();
             HologramPart part = headers.get(index);
-            Component text = MessageUtil.parseText(format, Map.of(), viewer);
-            if (part.text(text) && column.content() != null && !format.isBlank()) {
-                var box = new BoardGeometry.Box(column.center(), geometry.headerBottom(), column.width(), spacing.headerHeight());
-                fitPanelText(view.frame(), part, text, box, table.textScale(), textDepth());
-            }
+            HologramText text = HologramText.parse(format, Map.of(), viewer);
+            var box = new BoardGeometry.Box(column.center(), geometry.headerBottom(), column.width(), spacing.headerHeight());
+            renderPanelText(view.frame, part, text, box, table.textScale(), column.content() != null && !format.isBlank(),
+                    textDepth(), BoardGeometry.textBottom(box.bottom(), box.height(), table.textScale()));
         }
     }
 
-    private void renderRows(@NotNull HologramView view, @NotNull TopDefinition top) {
-        LeaderboardSnapshot snapshot = snapshot(view, top);
-        view.scrollOffset(clampOffset(view.scrollOffset(), snapshot));
-        for (int slot = 1; slot <= view.rows().size(); slot++) {
-            renderRow(view, top, snapshot, slot);
+    private void renderRows(@NotNull HologramView view, @NotNull TopDefinition top,
+                            @Nullable LeaderboardSnapshot snapshot) {
+        view.scrollOffset = clampOffset(view.scrollOffset, snapshot);
+        Key key = key(view, top);
+        RowCache cache = rowCache(key, snapshot);
+        for (int slot = 1; slot <= view.rows.size(); slot++) {
+            renderRow(view, top, snapshot, cache, slot);
         }
-        if (context.layout().paged()) {
-            int players = snapshot == null ? 0 : snapshot.filledPlaces();
-            String count = snapshot == null ? "…" : players + (snapshot.complete() ? "" : "+");
-            Player viewer = viewer(view);
-            if (view.subtitle() != null) view.subtitle().text(MessageUtil.parseText(top.format(FormatKey.SUBTITLE),
-                    Map.of("players", count), viewer));
-            if (view.footer() != null) view.footer().text(MessageUtil.parseText(top.format(FormatKey.FOOTER),
-                    Map.of("page", 1 + view.scrollOffset() / geometry.rows(),
-                            "pages", Math.max(1, Math.ceilDiv(players, geometry.rows()))), viewer));
-        }
+        if (context.layout().paged()) renderPagedText(view, top, snapshot);
         renderThumb(view, snapshot);
-        view.markRendered(key(view, top), versionOf(snapshot));
+        view.markRendered(key, cache.version());
     }
 
     private @Nullable Player viewer(@NotNull HologramView view) {
         if (!MessageUtil.hasAudienceResolvers()) {
             return null;
         }
-        Player player = Bukkit.getPlayer(view.viewerId());
+        Player player = Bukkit.getPlayer(view.viewerId);
         return player != null && Bukkit.isOwnedByCurrentRegion(player) ? player : null;
     }
 
     private void renderThumb(@NotNull HologramView view, @Nullable LeaderboardSnapshot snapshot) {
-        HologramPart thumb = view.thumb();
+        HologramPart thumb = view.thumb;
         if (thumb == null) {
             return;
         }
@@ -414,18 +454,18 @@ final class HologramRenderer {
         }
         double share = (double) geometry.rows() / filled;
         double free = geometry.line() * geometry.rows() * (1D - share);
-        double progress = (double) Math.min(view.scrollOffset(), maxOffset) / maxOffset;
+        double progress = (double) Math.min(view.scrollOffset, maxOffset) / maxOffset;
         thumb.stretchY(share);
-        thumb.bounce(free * (1D - progress) * view.frame().scale());
+        thumb.bounce(free * (1D - progress) * view.frame.scale());
         thumb.recolor(context.layout().scrollbar().thumb());
         thumb.apply(THUMB_TICKS);
     }
 
     private void renderRow(@NotNull HologramView view, @NotNull TopDefinition top,
-                           @Nullable LeaderboardSnapshot snapshot, int slot) {
-        List<Cell> row = view.rows().get(slot - 1);
-        int place = view.scrollOffset() + slot;
-        List<CellText> texts = rowTexts(top, view.period(), snapshot, place);
+                           @Nullable LeaderboardSnapshot snapshot, @NotNull RowCache cache, int slot) {
+        List<Cell> row = view.rows.get(slot - 1);
+        int place = view.scrollOffset + slot;
+        List<CellText> texts = cache.rows().computeIfAbsent(place, index -> buildRow(top, snapshot, index));
         double bottom = geometry.rowBottom(slot);
         Entry entry = snapshot == null ? null : snapshot.entry(place);
         int rank = place <= 3 ? place : 0;
@@ -439,23 +479,22 @@ final class HologramRenderer {
                     && context.settings().nicknames().format(entry.punishment(), false).equals("{name}")) {
                 String nick = entry.name();
                 Component styled = MessageUtil.nickname(nick, context.settings().nicknames(), entry.punishment(), true);
-                text = cellText(text.text().replaceText(b -> b.matchLiteral(nick).replacement(styled)));
+                Component highlighted = text.text().component().replaceText(b -> b.matchLiteral(nick).replacement(styled));
+                text = cellText(new HologramText(highlighted, text.text().scale(), text.text().exact()));
             }
-            setCell(view.frame(), cell, column, bottom, text, cell.textured(),
+            setCell(view.frame, cell, column, bottom, text, cell.textured(),
                     spacing.gap());
         }
     }
 
-    private @NotNull List<CellText> rowTexts(@NotNull TopDefinition top, @NotNull Period period,
-                                             @Nullable LeaderboardSnapshot snapshot, int place) {
-        Key key = new Key(top.id(), period);
+    private @NotNull RowCache rowCache(@NotNull Key key, @Nullable LeaderboardSnapshot snapshot) {
         long version = versionOf(snapshot);
         RowCache cache = rowCaches.get(key);
         if (cache == null || cache.version() != version) {
             cache = new RowCache(version, new HashMap<>());
             rowCaches.put(key, cache);
         }
-        return cache.rows().computeIfAbsent(place, ignored -> buildRow(top, snapshot, place));
+        return cache;
     }
 
     private @NotNull List<CellText> buildRow(@NotNull TopDefinition top, @Nullable LeaderboardSnapshot snapshot,
@@ -480,32 +519,35 @@ final class HologramRenderer {
             var content = columns.get(index).content();
             String format = content == null ? top.format(keys.get(index))
                     : entry == null ? content.empty() : content.text();
-            texts.add(cellText(MessageUtil.parseText(format, placeholders)));
+            if (format.contains(PlayerHeads.TAG)) {
+                var withHead = new HashMap<>(placeholders);
+                withHead.put(HEAD, entry == null ? Component.empty() : entry.head());
+                texts.add(cellText(HologramText.parse(format.replace(PlayerHeads.TAG, "{" + HEAD + "}"), withHead, null)));
+            } else {
+                texts.add(cellText(HologramText.parse(format, placeholders, null)));
+            }
         }
         return List.copyOf(texts);
     }
 
-    private @NotNull CellText cellText(@NotNull Component text) {
-        return new CellText(text, context.fontMetrics().measure(text));
+    private @NotNull CellText cellText(@NotNull HologramText text) {
+        return new CellText(text, context.fontMetrics().measure(text.component()));
     }
 
     private void setCell(@NotNull BoardFrame frame, @NotNull Cell cell, @NotNull Column column, double bottom,
                          @NotNull CellText cellText, boolean textured, double gap) {
-        if (!cell.show(cellText.text())) {
-            return;
-        }
         HologramPart part = cell.part();
-        part.text(cellText.text());
+        if (!part.text(cellText.text())) return;
         double baseScale = table.textScale();
         var bounds = cellText.bounds();
-        BoardGeometry.Box box = textured ? geometry.rowCell(column, bottom, gap) : null;
-        var placement = box == null ? null
-                : BoardGeometry.fitText(bounds, Math.max(BoardGeometry.PIXEL, box.width() - 2D * spacing.cellPadding()),
-                box.bottom(), box.height(), baseScale);
+        BoardGeometry.Box box = textured ? geometry.rowCell(column, bottom, gap)
+                : cellText.text().scale() != 0D ? new BoardGeometry.Box(column.center(), bottom, column.width(), geometry.line()) : null;
+        var placement = box == null ? null : placeText(bounds, cellText.text(), box, baseScale);
         double scale = placement == null ? fittedScale(bounds.width(), column.width(), baseScale) : placement.scale();
         boolean resized = part.rescale((float) (scale * frame.scale()));
-        boolean pivotChanged = placement != null
-                && part.zoomCenterY((box.bottom() + box.height() / 2D - placement.bottom()) * frame.scale());
+        double pivot = placement == null ? BoardGeometry.LINE * baseScale / 2D
+                : box.bottom() + box.height() / 2D - placement.bottom();
+        boolean pivotChanged = part.zoomCenterY(pivot * frame.scale());
         if (resized || pivotChanged) {
             part.apply(0);
         }
@@ -538,10 +580,13 @@ final class HologramRenderer {
         return Math.clamp(offset, 0, maxOffset(filled));
     }
 
+    boolean usesPages() {
+        var buttons = context.layout().buttons();
+        return context.layout().paged() || tops.size() == 1 && buttons.enabled() && buttons.arrows();
+    }
+
     private int maxOffset(int filled) {
-        boolean paged = context.layout().paged() || tops.size() == 1
-                && context.layout().buttons().enabled() && context.layout().buttons().arrows();
-        return paged ? Math.max(0, filled - 1) / geometry.rows() * geometry.rows()
+        return usesPages() ? Math.max(0, filled - 1) / geometry.rows() * geometry.rows()
                 : Math.max(0, filled - geometry.rows());
     }
 
@@ -557,7 +602,7 @@ final class HologramRenderer {
         return snapshot == null ? NO_VERSION : snapshot.version();
     }
 
-    private record CellText(@NotNull Component text, @NotNull FontMetrics.TextBounds bounds) {
+    private record CellText(@NotNull HologramText text, @NotNull FontMetrics.TextBounds bounds) {
     }
 
     private record RowCache(long version, @NotNull Map<Integer, List<CellText>> rows) {

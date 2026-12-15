@@ -21,18 +21,14 @@ final class BoardFrame {
     private final double scale;
 
     BoardFrame(@NotNull World world, @NotNull PlacedBoard board) {
-        this(world, board.x(), board.y(), board.z(), board.yaw(), board.scale());
-    }
-
-    private BoardFrame(@NotNull World world, double x, double y, double z, float yaw, double scale) {
-        float exact = Math.round(normalize(yaw) / PROTOCOL_ANGLE_STEP) * PROTOCOL_ANGLE_STEP;
-        this.origin = new Location(world, x, y, z, exact, 0F);
-        this.scale = scale;
+        float exact = Math.round(normalize(board.yaw()) / PROTOCOL_ANGLE_STEP) * PROTOCOL_ANGLE_STEP;
+        this.origin = new Location(world, board.x(), board.y(), board.z(), exact, 0F);
+        this.scale = board.scale();
         double radians = Math.toRadians(exact);
         this.rightX = Math.cos(radians);
         this.rightZ = Math.sin(radians);
-        this.normalX = -Math.sin(radians);
-        this.normalZ = Math.cos(radians);
+        this.normalX = -rightZ;
+        this.normalZ = rightX;
     }
 
     private static float normalize(float yaw) {
@@ -66,10 +62,15 @@ final class BoardFrame {
     }
 
     @Nullable Point project(double eyeX, double eyeY, double eyeZ, float yaw, float pitch, double maxDistance) {
+        return project(eyeX, eyeY, eyeZ, yaw, pitch, maxDistance, 0D);
+    }
+
+    @Nullable Point project(double eyeX, double eyeY, double eyeZ, float yaw, float pitch, double maxDistance,
+                            double depth) {
         double offsetX = eyeX - origin.getX();
         double offsetY = eyeY - origin.getY();
         double offsetZ = eyeZ - origin.getZ();
-        double side = offsetX * normalX + offsetZ * normalZ;
+        double side = offsetX * normalX + offsetZ * normalZ - depth * scale;
         if (side <= 0D) {
             return null;
         }

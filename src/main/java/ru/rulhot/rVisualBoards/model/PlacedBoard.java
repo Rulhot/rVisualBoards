@@ -76,8 +76,8 @@ public record PlacedBoard(
         double radians = Math.toRadians(yaw);
         double rightX = Math.cos(radians);
         double rightZ = Math.sin(radians);
-        double frontX = -Math.sin(radians);
-        double frontZ = Math.cos(radians);
+        double frontX = -rightZ;
+        double frontZ = rightX;
         return switch (direction) {
             case UP -> moved(0D, distance, 0D);
             case DOWN -> moved(0D, -distance, 0D);

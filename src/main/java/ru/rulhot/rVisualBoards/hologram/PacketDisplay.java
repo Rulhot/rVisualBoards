@@ -2,6 +2,7 @@ package ru.rulhot.rVisualBoards.hologram;
 
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
+import com.github.retrooper.packetevents.protocol.entity.type.EntityType;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.Vector3d;
@@ -20,6 +21,10 @@ import java.util.List;
 import java.util.UUID;
 
 final class PacketDisplay {
+
+    private static final int HITBOX_WIDTH = 8;
+    private static final int HITBOX_HEIGHT = 9;
+    private static final int HITBOX_RESPONSE = 10;
 
     private static final int INTERPOLATION_DELAY = 8;
     private static final int INTERPOLATION_DURATION = 9;
@@ -44,17 +49,30 @@ final class PacketDisplay {
 
     PacketDisplay(@NotNull User viewer, @NotNull Location location, @NotNull List<EntityData<?>> state) {
         this.viewer = viewer;
-        this.entityId = SpigotReflectionUtil.generateEntityId();
+        this.entityId = spawn(viewer, location, EntityTypes.TEXT_DISPLAY, state);
+    }
+
+    static int spawnHitbox(@NotNull User viewer, @NotNull Location location, float width, float height) {
+        return spawn(viewer, location, EntityTypes.INTERACTION, List.of(
+                new EntityData<>(HITBOX_WIDTH, EntityDataTypes.FLOAT, width),
+                new EntityData<>(HITBOX_HEIGHT, EntityDataTypes.FLOAT, height),
+                new EntityData<>(HITBOX_RESPONSE, EntityDataTypes.BOOLEAN, true)));
+    }
+
+    private static int spawn(@NotNull User viewer, @NotNull Location location, @NotNull EntityType type,
+                             @NotNull List<EntityData<?>> state) {
+        int entityId = SpigotReflectionUtil.generateEntityId();
         viewer.sendPacket(new WrapperPlayServerSpawnEntity(
                 entityId,
                 UUID.randomUUID(),
-                EntityTypes.TEXT_DISPLAY,
+                type,
                 new com.github.retrooper.packetevents.protocol.world.Location(location.getX(), location.getY(),
                         location.getZ(), location.getYaw(), location.getPitch()),
                 location.getYaw(),
                 0,
                 null));
-        send(state);
+        viewer.sendPacket(new WrapperPlayServerEntityMetadata(entityId, state));
+        return entityId;
     }
 
     int entityId() {

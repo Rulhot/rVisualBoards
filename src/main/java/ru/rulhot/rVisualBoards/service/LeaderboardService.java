@@ -3,12 +3,14 @@ package ru.rulhot.rVisualBoards.service;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import io.papermc.paper.ban.BanListType;
 import lombok.RequiredArgsConstructor;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.ban.ProfileBanList;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.rulhot.rVisualBoards.hook.PunishmentHook;
+import ru.rulhot.rVisualBoards.hook.SkinsRestorerHook;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot.Entry;
 import ru.rulhot.rVisualBoards.model.LeaderboardSnapshot.Key;
@@ -19,6 +21,7 @@ import ru.rulhot.rVisualBoards.model.Settings.Placeholders;
 import ru.rulhot.rVisualBoards.model.TopDefinition;
 import ru.rulhot.rVisualBoards.model.TopDefinition.Period;
 import ru.rulhot.rVisualBoards.util.SchedulerUtil;
+import ru.rulhot.rVisualBoards.util.PlayerHeads;
 import ru.rulhot.rVisualBoards.util.logger.Logger;
 
 import java.util.ArrayList;
@@ -51,17 +54,17 @@ public final class LeaderboardService {
 
     private final @NotNull SchedulerUtil scheduler;
 
-    private final @NotNull Map<Key, LeaderboardSnapshot> snapshots = new ConcurrentHashMap<>();
-    private final @NotNull Map<UUID, Map<Key, Standing>> standings = new ConcurrentHashMap<>();
-    private final @NotNull Map<UUID, Demand> demands = new ConcurrentHashMap<>();
-    private final @NotNull Map<Key, Long> requested = new ConcurrentHashMap<>();
-    private final @NotNull Set<Key> loading = ConcurrentHashMap.newKeySet();
     private final @NotNull AtomicLong versions = new AtomicLong();
 
     private volatile @Nullable Source source;
     private volatile @Nullable SchedulerUtil.Task task;
 
     public void start(@NotNull Settings settings, @NotNull List<TopDefinition> tops, int places) {
+        start(settings, tops, places, Set.of());
+    }
+
+    public void start(@NotNull Settings settings, @NotNull List<TopDefinition> tops, int places,
+                      @NotNull Set<String> headBoards) {
         stop();
         Set<String> boards = new HashSet<>();
         Set<Key> defaults = new HashSet<>();
@@ -86,29 +89,31 @@ public final class LeaderboardService {
                 ? ignored -> completedFuture(PunishmentStatus.NONE) : provider::lookup) : null;
         Runnable unsubscribe = provider == null ? null : subscribe(provider, punishments);
         rowFields.replaceAll((board, templates) -> Set.copyOf(templates));
-        source = new Source(settings.advanced().placeholders(), Map.copyOf(placeholders), Map.copyOf(rowFields), Set.copyOf(boards),
-                Set.copyOf(defaults), places, activeMillis, punishments, unsubscribe);
-        task = scheduler.runAsyncTimer(this::refresh, FIRST_REFRESH_DELAY_TICKS, settings.updateIntervalTicks());
+        PlayerHeads heads = headBoards.isEmpty() || !PlayerHeads.supported()
+                ? null : SkinsRestorerHook.playerHeads(Bukkit.getPluginManager());
+        if (!headBoards.isEmpty() && heads == null) {
+            Logger.warn("Для <sprite:head> нужен сервер Minecraft 1.21.9+ с поддержкой компонентов голов");
+        }
+        Source next = new Source(settings.advanced().placeholders(), Map.copyOf(placeholders), Map.copyOf(rowFields), Set.copyOf(boards),
+                Set.copyOf(defaults), places, activeMillis, punishments, unsubscribe, heads, Set.copyOf(headBoards));
+        source = next;
+        task = scheduler.runAsyncTimer(() -> refresh(next), FIRST_REFRESH_DELAY_TICKS, settings.updateIntervalTicks());
     }
 
     public void stop() {
         Source previous = source;
         source = null;
-        if (previous != null && previous.punishments() != null) {
-            previous.punishments().close();
+        if (previous != null && previous.punishments != null) {
+            previous.punishments.close();
         }
         SchedulerUtil.Task current = task;
         task = null;
         if (current != null) {
             current.cancel();
         }
-        snapshots.clear();
-        standings.clear();
-        demands.clear();
-        requested.clear();
-        if (previous != null && previous.unsubscribe() != null) {
+        if (previous != null && previous.unsubscribe != null) {
             try {
-                previous.unsubscribe().run();
+                previous.unsubscribe.run();
             } catch (RuntimeException | LinkageError error) {
                 Logger.warn("Не удалось отписаться от обновлений банов: " + error.getMessage());
             }
@@ -125,59 +130,58 @@ public final class LeaderboardService {
     }
 
     public @Nullable LeaderboardSnapshot snapshot(@NotNull String board, @NotNull Period period) {
-        return snapshots.get(new Key(board, period));
+        Source current = source;
+        return current == null ? null : current.snapshots.get(new Key(board, period));
     }
 
     public @Nullable Standing standing(@NotNull UUID viewerId, @NotNull String board, @NotNull Period period) {
-        Map<Key, Standing> entries = standings.get(viewerId);
+        Source current = source;
+        Map<Key, Standing> entries = current == null ? null : current.standings.get(viewerId);
         return entries == null ? null : entries.get(new Key(board, period));
     }
 
     public void request(@NotNull String board, @NotNull Period period) {
+        Source current = source;
+        if (current == null || !current.boards.contains(board)) return;
         Key key = new Key(board, period);
-        requested.put(key, System.currentTimeMillis());
-        if (snapshots.containsKey(key) || !loading.add(key)) {
+        if (!current.defaults.contains(key)) current.requested.put(key, System.currentTimeMillis());
+        if (current.snapshots.containsKey(key) || !current.loading.add(key)) {
             return;
         }
-        scheduler.runAsync(() -> {
-            try {
-                Source current = source;
-                if (current != null && current.boards().contains(board)) {
-                    refreshBoard(current, key);
-                }
-            } finally {
-                loading.remove(key);
-            }
-        });
+        scheduler.runAsync(() -> refreshBoard(current, key));
     }
 
     public void watch(@NotNull UUID viewerId, @NotNull String viewerName, @NotNull String board,
                       @NotNull Period period) {
-        Key key = new Key(board, period);
-        demands.compute(viewerId, (id, demand) -> {
-            Demand target = demand == null ? new Demand(viewerName, ConcurrentHashMap.newKeySet()) : demand;
-            target.keys().add(key);
-            return target;
+        Source current = source;
+        if (current == null || !current.boards.contains(board)) return;
+        current.demands.compute(viewerId, (id, waiting) -> {
+            Set<Key> keys = waiting == null ? new HashSet<>() : waiting;
+            keys.add(new Key(board, period));
+            return keys;
         });
     }
 
     public void forget(@NotNull UUID viewerId) {
-        standings.remove(viewerId);
-        demands.remove(viewerId);
+        Source current = source;
+        if (current != null) {
+            current.standings.remove(viewerId);
+            current.demands.remove(viewerId);
+        }
     }
 
     public @NotNull CompletableFuture<Void> fetchStanding(@NotNull UUID viewerId, @NotNull String viewerName,
                                                           @NotNull String board, @NotNull Period period) {
         CompletableFuture<Void> future = new CompletableFuture<>();
+        Source current = source;
         Player player = Bukkit.getPlayer(viewerId);
-        if (source == null || player == null) {
+        if (current == null || !current.boards.contains(board) || player == null) {
             future.complete(null);
             return future;
         }
         scheduler.runFor(player, () -> {
             try {
-                Source current = source;
-                if (current != null && current.boards().contains(board)) {
+                if (source == current) {
                     loadStanding(current, player, new Key(board, period));
                 }
             } finally {
@@ -187,20 +191,19 @@ public final class LeaderboardService {
         return future;
     }
 
-    private void refresh() {
-        Source current = source;
-        if (current == null) {
+    private void refresh(@NotNull Source current) {
+        if (source != current) {
             return;
         }
-        PunishmentLookup lookup = current.punishments();
+        PunishmentLookup lookup = current.punishments;
         if (lookup == null) {
-            refresh(current);
+            refreshBoards(current);
             return;
         }
         scheduler.runGlobal(() -> {
             if (source != current) return;
             lookup.serverBans(serverBans());
-            scheduler.runAsync(() -> refresh(current));
+            scheduler.runAsync(() -> refreshBoards(current));
         });
     }
 
@@ -218,11 +221,11 @@ public final class LeaderboardService {
         return ids;
     }
 
-    private void refresh(@NotNull Source current) {
+    private void refreshBoards(@NotNull Source current) {
         if (source != current) return;
-        if (current.punishments() != null) current.punishments().prune();
-        for (Key key : current.defaults()) {
-            refreshIfIdle(current, key);
+        if (current.punishments != null) current.punishments.prune();
+        for (Key key : current.defaults) {
+            if (current.loading.add(key)) refreshBoard(current, key);
         }
         refreshRequested(current);
         refreshStandings(current);
@@ -230,43 +233,38 @@ public final class LeaderboardService {
 
     private void refreshRequested(@NotNull Source current) {
         long now = System.currentTimeMillis();
-        for (Map.Entry<Key, Long> entry : requested.entrySet()) {
+        for (Map.Entry<Key, Long> entry : current.requested.entrySet()) {
             Key key = entry.getKey();
-            if (!current.boards().contains(key.id()) || current.defaults().contains(key)) {
+            if (now - entry.getValue() > current.activeMillis) {
+                if (current.requested.remove(key, entry.getValue())) current.snapshots.remove(key);
                 continue;
             }
-            if (now - entry.getValue() > current.activeMillis()) {
-                requested.remove(key, entry.getValue());
-                snapshots.remove(key);
-                continue;
-            }
-            refreshIfIdle(current, key);
+            if (current.loading.add(key)) refreshBoard(current, key);
         }
     }
 
-    private void refreshIfIdle(Source current, Key key) {
-        if (!loading.add(key)) return;
+    private void refreshBoard(@NotNull Source current, @NotNull Key key) {
         try {
-            refreshBoard(current, key);
+            if (source == current) loadBoard(current, key);
         } finally {
-            loading.remove(key);
+            current.loading.remove(key);
         }
     }
 
     private void refreshStandings(@NotNull Source current) {
-        for (UUID viewerId : List.copyOf(demands.keySet())) {
-            Demand demand = demands.remove(viewerId);
+        for (UUID viewerId : current.demands.keySet()) {
+            Set<Key> demand = current.demands.remove(viewerId);
             if (demand == null) {
                 continue;
             }
             Player player = Bukkit.getPlayer(viewerId);
             if (player == null) {
-                standings.remove(viewerId);
+                current.standings.remove(viewerId);
                 continue;
             }
             scheduler.runFor(player, () -> {
-                for (Key key : demand.keys()) {
-                    if (source == current && current.boards().contains(key.id())) {
+                for (Key key : demand) {
+                    if (source == current) {
                         loadStanding(current, player, key);
                     }
                 }
@@ -274,12 +272,14 @@ public final class LeaderboardService {
         }
     }
 
-    private void refreshBoard(@NotNull Source current, @NotNull Key key) {
+    private void loadBoard(@NotNull Source current, @NotNull Key key) {
         Placeholders placeholders = current.placeholders(key);
-        Set<String> rowFields = current.rowFields().getOrDefault(key.id(), Set.of());
+        Set<String> rowFields = current.rowFields.getOrDefault(key.id(), Set.of());
+        PlayerHeads heads = current.headBoards.contains(key.id()) ? current.heads : null;
         List<Entry> entries = new ArrayList<>();
         boolean complete = false;
-        for (int place = 1; place <= current.places(); place++) {
+        for (int place = 1; place <= current.places; place++) {
+            if (source != current) return;
             String name = resolve(null, fill(placeholders.name(), key, place)).trim();
             if (name.isEmpty() || name.equals(placeholders.emptyName()) || isUnresolved(name)) {
                 complete = true;
@@ -289,25 +289,22 @@ public final class LeaderboardService {
             String prefix = placeholders.prefix().isBlank()
                     ? ""
                     : resolve(null, fill(placeholders.prefix(), key, place));
-            PunishmentStatus punishment = current.punishments() == null || placeholders.uuid().isBlank()
-                    ? PunishmentStatus.NONE
-                    : current.punishments().status(resolve(null, fill(placeholders.uuid(), key, place)).trim());
+            String id = placeholders.uuid().isBlank() || (heads == null && current.punishments == null)
+                    ? "" : resolve(null, fill(placeholders.uuid(), key, place)).trim();
+            PunishmentStatus punishment = current.punishments == null || id.isEmpty()
+                    ? PunishmentStatus.NONE : current.punishments.status(id);
             entries.add(new Entry(place, isUnresolved(prefix) ? "" : prefix, name, value, punishment,
-                    resolveRowFields(rowFields, key, place)));
+                    resolveRowFields(rowFields, key, place), heads == null ? Component.empty() : heads.find(id)));
         }
         if (source != current) {
             return;
         }
-        LeaderboardSnapshot previous = snapshots.get(key);
+        LeaderboardSnapshot previous = current.snapshots.get(key);
         if (previous != null && previous.complete() == complete && previous.entries().equals(entries)) {
             return;
         }
         LeaderboardSnapshot snapshot = new LeaderboardSnapshot(versions.incrementAndGet(), entries, complete);
-        snapshots.put(key, snapshot);
-        if (source != current) {
-            snapshots.remove(key, snapshot);
-            return;
-        }
+        current.snapshots.put(key, snapshot);
         Logger.debug("Обновлён борд " + key.id() + " за период " + key.period().key());
     }
 
@@ -325,34 +322,30 @@ public final class LeaderboardService {
     private void loadStanding(@NotNull Source current, @NotNull Player player, @NotNull Key key) {
         UUID viewerId = player.getUniqueId();
         Standing standing = readStanding(current, player, key);
-        if (current.punishments() != null) {
+        if (current.punishments != null) {
             standing = new Standing(standing.position(), standing.value(), standing.ranked(),
-                    current.punishments().status(viewerId));
+                    current.punishments.status(viewerId));
         }
-        Map<Key, Standing> entries = standings.computeIfAbsent(viewerId, id -> new ConcurrentHashMap<>());
-        entries.put(key, standing);
-        if (source != current || !player.isOnline()) {
-            entries.remove(key, standing);
-            standings.remove(viewerId, Map.of());
-        }
+        if (source != current || !player.isOnline()) return;
+        current.standings.computeIfAbsent(viewerId, id -> new ConcurrentHashMap<>()).put(key, standing);
     }
 
     private @NotNull Standing readStanding(@NotNull Source current, @NotNull Player player, @NotNull Key key) {
         Placeholders placeholders = current.placeholders(key);
         if (placeholders.position().isBlank()) {
-            return standingFromSnapshot(key, player.getName());
+            return standingFromSnapshot(current, key, player.getName());
         }
         String rawPosition = resolve(player, fill(placeholders.position(), key, PERSONAL_PLACE));
         String value = resolve(player, fill(placeholders.personalValue(), key, PERSONAL_PLACE)).trim();
         boolean known = !value.isEmpty() && !value.equals(placeholders.emptyName()) && !isUnresolved(value);
         int parsed = LeaderboardSnapshot.parsePosition(rawPosition);
-        int position = known && isConfirmed(key, parsed, player.getName()) ? parsed : LeaderboardSnapshot.UNRANKED;
+        int position = known && isConfirmed(current, key, parsed, player.getName()) ? parsed : LeaderboardSnapshot.UNRANKED;
         return new Standing(String.valueOf(position), known ? value : Standing.UNKNOWN.value(),
                 position > LeaderboardSnapshot.UNRANKED);
     }
 
-    private @NotNull Standing standingFromSnapshot(@NotNull Key key, @NotNull String viewerName) {
-        LeaderboardSnapshot snapshot = snapshots.get(key);
+    private @NotNull Standing standingFromSnapshot(@NotNull Source current, @NotNull Key key, @NotNull String viewerName) {
+        LeaderboardSnapshot snapshot = current.snapshots.get(key);
         if (snapshot == null) {
             return Standing.UNKNOWN;
         }
@@ -364,8 +357,8 @@ public final class LeaderboardService {
         return Standing.UNKNOWN;
     }
 
-    private boolean isConfirmed(@NotNull Key key, int position, @NotNull String viewerName) {
-        LeaderboardSnapshot snapshot = snapshots.get(key);
+    private boolean isConfirmed(@NotNull Source current, @NotNull Key key, int position, @NotNull String viewerName) {
+        LeaderboardSnapshot snapshot = current.snapshots.get(key);
         if (snapshot == null) {
             return position > LeaderboardSnapshot.UNRANKED;
         }
@@ -383,23 +376,29 @@ public final class LeaderboardService {
                 .replace(PLACE_TOKEN, String.valueOf(place));
     }
 
-    private record Source(
-            @NotNull Placeholders placeholders,
-            @NotNull Map<String, Placeholders> overrides,
-            @NotNull Map<String, Set<String>> rowFields,
-            @NotNull Set<String> boards,
-            @NotNull Set<Key> defaults,
-            int places,
-            long activeMillis,
-            @Nullable PunishmentLookup punishments,
-            @Nullable Runnable unsubscribe
-    ) {
+    @RequiredArgsConstructor
+    private static final class Source {
+
+        private final @NotNull Placeholders placeholders;
+        private final @NotNull Map<String, Placeholders> overrides;
+        private final @NotNull Map<String, Set<String>> rowFields;
+        private final @NotNull Set<String> boards;
+        private final @NotNull Set<Key> defaults;
+        private final int places;
+        private final long activeMillis;
+        private final @Nullable PunishmentLookup punishments;
+        private final @Nullable Runnable unsubscribe;
+        private final @Nullable PlayerHeads heads;
+        private final @NotNull Set<String> headBoards;
+        private final @NotNull Map<Key, LeaderboardSnapshot> snapshots = new ConcurrentHashMap<>();
+        private final @NotNull Map<UUID, Map<Key, Standing>> standings = new ConcurrentHashMap<>();
+        private final @NotNull Map<UUID, Set<Key>> demands = new ConcurrentHashMap<>();
+        private final @NotNull Map<Key, Long> requested = new ConcurrentHashMap<>();
+        private final @NotNull Set<Key> loading = ConcurrentHashMap.newKeySet();
 
         @NotNull Placeholders placeholders(@NotNull Key key) {
             return overrides.getOrDefault(key.id(), placeholders);
         }
     }
 
-    private record Demand(@NotNull String viewerName, @NotNull Set<Key> keys) {
-    }
 }

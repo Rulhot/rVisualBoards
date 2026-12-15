@@ -1,6 +1,9 @@
 tops:
   balance:
     board: vault_eco_balance
+    # Размер текста можно задать в начале поля, например label: "<scale:1>Баланс".
+    # Тег работает и в title, period-names, formats и текстах table-columns.
+    # Диапазон 0.1–5. <scale:1.6:exact> задаёт точный размер, который может выйти за рамку.
     label: "Баланс"
     title: "<gradient:#f59e5b:#f5c05b>Топ по монетам"
     button-color: "#B3402709"
@@ -78,6 +81,7 @@ formats:
   header-name: "<#a6a6a6>Игрок"
   header-value: "<#a6a6a6>Значение"
   row-place: "<white>{place}"
+  # Добавьте <sprite:head> перед {prefix}, чтобы показывать голову игрока на Minecraft 1.21.9+.
   row-name: "{prefix}<#f0f0f0>{name}"
   row-value: "<white>{value}"
   empty-place: "<white>{place}"
@@ -110,6 +114,7 @@ buttons:
   enabled: true
   visible: 3
   arrows: true
+  auto-switch: 0 # секунд между переключениями категорий, 0 выключает
   height: 0.3
   text-scale: 1.0
   arrow-width: 0.2

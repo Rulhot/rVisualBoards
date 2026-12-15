@@ -1,6 +1,5 @@
 plugins {
     `java-library`
-    id("io.freefair.lombok") version "9.0.0"
 }
 
 repositories {
@@ -8,6 +7,10 @@ repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.extendedclip.com/releases/")
     maven("https://repo.codemc.io/repository/maven-releases/")
+    exclusiveContent {
+        forRepository { maven("https://repo.codemc.org/repository/maven-public/") }
+        filter { includeGroup("net.skinsrestorer") }
+    }
     maven("https://repo.nexomc.com/releases") {
         content { includeModule("com.nexomc", "nexo") }
     }
@@ -22,6 +25,10 @@ repositories {
 }
 
 dependencies {
+    val lombok = "org.projectlombok:lombok:1.18.42"
+    compileOnly(lombok)
+    annotationProcessor(lombok)
+
     compileOnly("io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT")
     compileOnly("me.clip:placeholderapi:2.11.6")
     compileOnly("com.github.retrooper:packetevents-spigot:2.14.0")
@@ -34,10 +41,7 @@ dependencies {
     compileOnly("io.github.miniplaceholders:miniplaceholders-api:3.1.0") { isTransitive = false }
     compileOnly("beer.devs:itemsadder-api:4.0.17") { isTransitive = false }
     compileOnly("com.nexomc:nexo:1.25.0") { isTransitive = false }
-}
-
-lombok {
-    version = "1.18.42"
+    compileOnly("net.skinsrestorer:skinsrestorer-api:15.11.0") { isTransitive = false }
 }
 
 java {

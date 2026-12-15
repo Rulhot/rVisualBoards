@@ -65,22 +65,25 @@ public final class ConfigFile {
                                      @NotNull Set<String> preserved, @NotNull Map<String, String> renamed) {
         try {
             if (Files.notExists(file)) {
-                Files.createDirectories(file.toAbsolutePath().getParent());
-                Files.writeString(file, defaultsText, StandardCharsets.UTF_8);
+                writeAtomically(file, defaultsText);
             }
             YamlConfiguration defaults = new YamlConfiguration();
             defaults.options().parseComments(true);
             defaults.loadFromString(defaultsText);
             YamlConfiguration current = new YamlConfiguration();
-            current.loadFromString(Files.readString(file, StandardCharsets.UTF_8));
-            moveRenamed(current, renamed);
-            if (isOutdated(current, defaults, preserved)) {
+            current.options().parseComments(true);
+            current.loadFromString(Files.readString(file));
+            boolean renamedKeys = moveRenamed(current, renamed);
+            if (renamedKeys || isOutdated(current, defaults, preserved)) {
+                String updated = merge(current, defaults, preserved).saveToString();
+                YamlConfiguration checked = new YamlConfiguration();
+                checked.loadFromString(updated);
                 Files.copy(file, file.resolveSibling(file.getFileName() + BACKUP_SUFFIX),
                         StandardCopyOption.REPLACE_EXISTING);
-                writeAtomically(file, merge(current, defaults, preserved).saveToString());
+                writeAtomically(file, updated);
                 Logger.info("Обновлён " + name + ": добавлены новые ключи, копия старого файла в " + file.getFileName()
                         + BACKUP_SUFFIX);
-                current.loadFromString(Files.readString(file, StandardCharsets.UTF_8));
+                current.loadFromString(Files.readString(file));
             }
             return new ConfigFile(name, current);
         } catch (InvalidConfigurationException exception) {
@@ -94,11 +97,18 @@ public final class ConfigFile {
 
     static @Nullable ConfigFile read(@NotNull Path file, @NotNull String name) {
         try {
-            return parse(Files.readString(file, StandardCharsets.UTF_8), name);
+            return parse(Files.readString(file), name);
         } catch (IOException exception) {
             Logger.error("Не удалось прочитать " + name, exception);
             return null;
         }
+    }
+
+    static @Nullable ConfigFile read(@NotNull Path path, @NotNull String name,
+                                     @NotNull Map<String, String> renamed) {
+        ConfigFile file = read(path, name);
+        if (file != null) moveRenamed(file.yaml, renamed);
+        return file;
     }
 
     static @Nullable ConfigFile parse(@NotNull String text, @NotNull String name) {
@@ -112,17 +122,18 @@ public final class ConfigFile {
         }
     }
 
-    private static void writeAtomically(@NotNull Path file, @NotNull String text) throws IOException {
+    public static void writeAtomically(@NotNull Path file, @NotNull String text) throws IOException {
+        Files.createDirectories(file.toAbsolutePath().getParent());
         Path temporary = file.resolveSibling(file.getFileName() + TEMPORARY_SUFFIX);
-        Files.writeString(temporary, text, StandardCharsets.UTF_8);
+        Files.writeString(temporary, text);
         try {
-            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE);
+            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException exception) {
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
-    private static @Nullable String bundled(@NotNull JavaPlugin plugin, @NotNull String name) {
+    static @Nullable String bundled(@NotNull JavaPlugin plugin, @NotNull String name) {
         try (InputStream stream = plugin.getResource(name)) {
             if (stream == null) {
                 Logger.error("В jar плагина нет файла " + name + ", пересобери плагин");
@@ -169,16 +180,10 @@ public final class ConfigFile {
         if (raw == null) {
             return fallback;
         }
-        if (raw instanceof Boolean value) {
-            return value;
-        }
-        String text = String.valueOf(raw).trim();
-        if (text.equalsIgnoreCase(Boolean.TRUE.toString())) {
-            return true;
-        }
-        if (text.equalsIgnoreCase(Boolean.FALSE.toString())) {
-            return false;
-        }
+        if (raw instanceof Boolean value) return value;
+        String text = raw.toString().trim();
+        if ("true".equalsIgnoreCase(text)) return true;
+        if ("false".equalsIgnoreCase(text)) return false;
         warn(path, "ожидается true или false, беру " + fallback);
         return fallback;
     }
@@ -360,24 +365,37 @@ public final class ConfigFile {
         }
     }
 
-    private static void moveRenamed(@NotNull YamlConfiguration current, @NotNull Map<String, String> renamed) {
+    private static boolean moveRenamed(@NotNull YamlConfiguration current, @NotNull Map<String, String> renamed) {
+        boolean changed = false;
         for (Map.Entry<String, String> entry : renamed.entrySet()) {
             String from = entry.getKey();
             String to = entry.getValue();
-            if (!current.contains(from) || current.contains(to)) {
+            if (!current.contains(from)) continue;
+            if (to.isEmpty()) {
+                removePath(current, from);
+                changed = true;
                 continue;
             }
-            ConfigurationSection section = current.getConfigurationSection(from);
-            if (section == null) {
-                current.set(to, current.get(from));
-                continue;
+            if (!current.contains(to)) {
+                copyValue(current, from, current, to);
+            } else {
+                ConfigurationSection source = current.getConfigurationSection(from);
+                ConfigurationSection destination = current.getConfigurationSection(to);
+                if (source != null && destination != null) fillMissing(destination, source);
             }
-            for (String key : section.getKeys(true)) {
-                if (!section.isConfigurationSection(key)) {
-                    current.set(join(to, key), section.get(key));
-                }
-            }
+            removePath(current, from);
+            changed = true;
         }
+        return changed;
+    }
+
+    private static void removePath(YamlConfiguration yaml, String path) {
+        yaml.set(path, null);
+        int separator = path.lastIndexOf('.');
+        if (separator < 0) return;
+        String parent = path.substring(0, separator);
+        ConfigurationSection section = yaml.getConfigurationSection(parent);
+        if (section != null && section.getKeys(false).isEmpty()) removePath(yaml, parent);
     }
 
     private static boolean isOutdated(@NotNull YamlConfiguration current, @NotNull YamlConfiguration defaults,
@@ -385,10 +403,18 @@ public final class ConfigFile {
         if (current.getInt(VERSION_KEY, 0) < defaults.getInt(VERSION_KEY, 0)) {
             return true;
         }
-        for (String key : defaults.getKeys(true)) {
-            if (!isInsidePreserved(key, preserved) && !current.contains(key)) {
-                return true;
-            }
+        return missingKeys(current, defaults, preserved, "");
+    }
+
+    private static boolean missingKeys(ConfigurationSection current, ConfigurationSection defaults,
+                                       Set<String> preserved, String path) {
+        for (String key : defaults.getKeys(false)) {
+            if (!current.contains(key)) return true;
+            String childPath = path.isEmpty() ? key : join(path, key);
+            ConfigurationSection currentChild = current.getConfigurationSection(key);
+            ConfigurationSection defaultChild = defaults.getConfigurationSection(key);
+            if (!preserved.contains(childPath) && currentChild != null && defaultChild != null
+                    && missingKeys(currentChild, defaultChild, preserved, childPath)) return true;
         }
         return false;
     }
@@ -399,66 +425,62 @@ public final class ConfigFile {
         YamlConfiguration merged = new YamlConfiguration();
         merged.options().parseComments(true);
         merged.options().width(Integer.MAX_VALUE);
-        merged.options().setHeader(defaults.options().getHeader());
-        for (String key : defaults.getKeys(true)) {
-            if (key.equals(VERSION_KEY) || isInsidePreserved(key, preserved)) {
-                continue;
-            }
-            if (preserved.contains(key)) {
-                copyPreserved(current, defaults, merged, key);
-            } else if (defaults.isConfigurationSection(key)) {
-                merged.createSection(key);
-            } else {
-                boolean userValue = current.contains(key) && !current.isConfigurationSection(key);
-                merged.set(key, userValue ? current.get(key) : defaults.get(key));
-            }
-            copyComments(defaults, merged, key);
-        }
-        merged.set(VERSION_KEY, defaults.getInt(VERSION_KEY, 0));
-        copyComments(defaults, merged, VERSION_KEY);
+        merged.options().setHeader(current.options().getHeader().isEmpty()
+                ? defaults.options().getHeader() : current.options().getHeader());
+        mergeSection(merged, current, defaults, preserved, "");
+        merged.set(VERSION_KEY, Math.max(current.getInt(VERSION_KEY), defaults.getInt(VERSION_KEY)));
+        copyComments(defaults, VERSION_KEY, merged, VERSION_KEY);
         return merged;
     }
 
-    private static boolean isInsidePreserved(@NotNull String key, @NotNull Set<String> preserved) {
-        for (String root : preserved) {
-            if (key.startsWith(root + PATH_SEPARATOR)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void copyPreserved(@NotNull YamlConfiguration current, @NotNull YamlConfiguration defaults,
-                                      @NotNull YamlConfiguration merged, @NotNull String key) {
-        YamlConfiguration source = current.contains(key) ? current : defaults;
-        ConfigurationSection section = source.getConfigurationSection(key);
-        if (section == null) {
-            merged.set(key, source.get(key));
-            return;
-        }
-        copySection(section, merged.createSection(key));
-    }
-
-    private static void copySection(@NotNull ConfigurationSection from, @NotNull ConfigurationSection to) {
-        for (String key : from.getKeys(false)) {
-            if (key.isEmpty()) {
-                Logger.warn("Ключ с точкой в секции " + from.getCurrentPath() + " не поддерживается, пропускаю");
-                continue;
-            }
-            ConfigurationSection child = from.getConfigurationSection(key);
-            if (child != null) {
-                copySection(child, to.createSection(key));
+    private static void mergeSection(ConfigurationSection output, ConfigurationSection current,
+                                     ConfigurationSection defaults, Set<String> preserved, String path) {
+        for (String key : defaults.getKeys(false)) {
+            if (path.isEmpty() && key.equals(VERSION_KEY)) continue;
+            String childPath = path.isEmpty() ? key : join(path, key);
+            ConfigurationSection currentChild = current.getConfigurationSection(key);
+            ConfigurationSection defaultChild = defaults.getConfigurationSection(key);
+            if (!preserved.contains(childPath) && currentChild != null && defaultChild != null) {
+                mergeSection(output.createSection(key), currentChild, defaultChild, preserved, childPath);
+                copyComments(current, key, output, key);
             } else {
-                to.set(key, from.get(key));
+                copyValue(current.contains(key) ? current : defaults, key, output, key);
             }
-            to.setComments(key, from.getComments(key));
-            to.setInlineComments(key, from.getInlineComments(key));
+            if (output.getComments(key).isEmpty()) output.setComments(key, defaults.getComments(key));
+            if (output.getInlineComments(key).isEmpty()) output.setInlineComments(key, defaults.getInlineComments(key));
+        }
+        for (String key : current.getKeys(false)) {
+            if ((!path.isEmpty() || !key.equals(VERSION_KEY)) && !defaults.contains(key)) {
+                copyValue(current, key, output, key);
+            }
         }
     }
 
-    private static void copyComments(@NotNull YamlConfiguration from, @NotNull YamlConfiguration to,
-                                     @NotNull String key) {
-        to.setComments(key, from.getComments(key));
-        to.setInlineComments(key, from.getInlineComments(key));
+    private static void fillMissing(ConfigurationSection output, ConfigurationSection source) {
+        for (String key : source.getKeys(false)) {
+            if (key.isEmpty()) continue;
+            if (!output.contains(key)) {
+                copyValue(source, key, output, key);
+            } else {
+                ConfigurationSection child = source.getConfigurationSection(key);
+                ConfigurationSection target = output.getConfigurationSection(key);
+                if (child != null && target != null) fillMissing(target, child);
+            }
+        }
+    }
+
+    private static void copyValue(ConfigurationSection from, String source, ConfigurationSection to, String destination) {
+        ConfigurationSection section = from.getConfigurationSection(source);
+        if (section == null) {
+            to.set(destination, from.get(source));
+        } else {
+            fillMissing(to.createSection(destination), section);
+        }
+        copyComments(from, source, to, destination);
+    }
+
+    private static void copyComments(ConfigurationSection from, String source, ConfigurationSection to, String destination) {
+        to.setComments(destination, from.getComments(source));
+        to.setInlineComments(destination, from.getInlineComments(source));
     }
 }

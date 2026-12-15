@@ -20,6 +20,8 @@ final class HologramPart {
     private float scaleZ;
     private @Nullable Color background;
     private @Nullable Component displayedText;
+    private double requestedTextScale;
+    private boolean exactTextScale;
     private double offsetX;
     private double offsetY;
     private double zoom = 1D;
@@ -49,11 +51,20 @@ final class HologramPart {
         return true;
     }
 
+    boolean text(@NotNull HologramText text) {
+        boolean changed = text(text.component());
+        if (text.scale() == requestedTextScale && text.exact() == exactTextScale) return changed;
+        requestedTextScale = text.scale();
+        exactTextScale = text.exact();
+        return true;
+    }
+
     void moveTo(@NotNull Location location) {
         display.teleport(location);
     }
 
     void recolor(@NotNull Color color) {
+        if (!faded && color.equals(background)) return;
         background = color;
         display.send(List.of(PacketDisplay.background(color)));
     }

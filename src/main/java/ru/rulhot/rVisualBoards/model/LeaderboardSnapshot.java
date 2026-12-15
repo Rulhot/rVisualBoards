@@ -1,5 +1,7 @@
 package ru.rulhot.rVisualBoards.model;
 
+import net.kyori.adventure.text.Component;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -56,10 +58,16 @@ public record LeaderboardSnapshot(long version, @NotNull List<Entry> entries, bo
     }
 
     public record Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value,
-                        @NotNull PunishmentStatus punishment, @NotNull Map<String, String> fields) {
+                        @NotNull PunishmentStatus punishment, @NotNull Map<String, String> fields,
+                        @NotNull Component head) {
 
         public Entry {
             fields = Map.copyOf(fields);
+        }
+
+        public Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value,
+                     @NotNull PunishmentStatus punishment, @NotNull Map<String, String> fields) {
+            this(place, prefix, name, value, punishment, fields, Component.empty());
         }
 
         public Entry(int place, @NotNull String prefix, @NotNull String name, @NotNull String value,

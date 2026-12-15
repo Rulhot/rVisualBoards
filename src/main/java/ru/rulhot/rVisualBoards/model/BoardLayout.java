@@ -92,7 +92,8 @@ public record BoardLayout(
             double textScale,
             double arrowWidth,
             @NotNull Side side,
-            double sideWidth
+            double sideWidth,
+            int autoSwitchSeconds
     ) {
 
         public static final @NotNull String ENABLED = "buttons.enabled";
@@ -103,6 +104,7 @@ public record BoardLayout(
         public static final @NotNull String ARROW_WIDTH = "buttons.arrow-width";
         public static final @NotNull String SIDE = "buttons.side";
         public static final @NotNull String SIDE_WIDTH = "buttons.side-width";
+        public static final @NotNull String AUTO_SWITCH = "buttons.auto-switch";
 
         public static final boolean DEFAULT_ENABLED = true;
         public static final int DEFAULT_VISIBLE = 3;
@@ -123,6 +125,11 @@ public record BoardLayout(
 
         public static final int MIN_VISIBLE = 1;
         public static final int MAX_VISIBLE = 30;
+
+        public Buttons(boolean enabled, int visible, boolean arrows, double height, double textScale,
+                       double arrowWidth, @NotNull Side side, double sideWidth) {
+            this(enabled, visible, arrows, height, textScale, arrowWidth, side, sideWidth, 0);
+        }
     }
 
     public record Tabs(boolean enabled, double height, double textScale) {

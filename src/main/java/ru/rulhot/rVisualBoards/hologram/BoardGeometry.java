@@ -183,6 +183,10 @@ record BoardGeometry(
         double widthScale = width / ((bounds.width() + 4D) * PIXEL);
         double heightScale = (height - 2D * padding) / (Math.max(1D, inkHeight) * PIXEL);
         double scale = Math.min(maxScale, Math.min(widthScale, heightScale));
+        return placeText(bounds, bottom, height, scale);
+    }
+
+    static TextPlacement placeText(FontMetrics.TextBounds bounds, double bottom, double height, double scale) {
         double center = bottom + height / 2D;
         return new TextPlacement(center - (bounds.top() + bounds.bottom()) / 2D * PIXEL * scale, scale);
     }
@@ -233,6 +237,23 @@ record BoardGeometry(
             }
         }
         return NO_BUTTON;
+    }
+
+    @NotNull ButtonAction actionAt(int index, boolean paged) {
+        if (paged) return ButtonAction.Navigation.values()[index];
+        if (index < buttonCount) return new ButtonAction.Slot(index);
+        int arrow = index - buttonCount;
+        if (arrow < arrowCount) {
+            return arrow == 0 ? ButtonAction.Cycle.PREVIOUS : ButtonAction.Cycle.NEXT;
+        }
+        return new ButtonAction.PeriodTab(arrow - arrowCount);
+    }
+
+    @Nullable ButtonAction controlAt(double x, double y, boolean paged) {
+        int index = buttonAt(x, y);
+        if (index == NO_BUTTON) return null;
+        ButtonAction action = actionAt(index, paged);
+        return action instanceof ButtonAction.Navigation nav && nav.isLabel() ? null : action;
     }
 
     record Box(double x, double bottom, double width, double height) {
